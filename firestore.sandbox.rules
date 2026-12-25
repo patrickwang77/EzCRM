@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model (Sandbox Project: crm-sandbox-11443)
+    // ===============================================================
+    //
+    // Mode A Sandbox Architecture:
+    //   All CRM & Travel collections run strictly in client LocalStorage.
+    //   Only user-submitted sandbox feedback is persisted in Firestore.
+    //   Users authenticate silently via Firebase Anonymous Auth.
+    //
+    // Collection: sandboxFeedbacks
+    // Document ID: {feedbackId}
+    // Fields:
+    //   - id: string (required, == feedbackId, 1..128 chars, immutable)
+    //   - category: string (required, 'bug' | 'improvement' | 'feature' | 'ux' | 'other', immutable)
+    //   - module: string (required, 'travel' | 'travelBriefing' | 'pipeline' | 'accounts' | 'activities' | 'dashboard' | 'metrics' | 'settings' | 'general', immutable)
+    //   - priority: string (required, 'HIGH' | 'MEDIUM' | 'LOW', immutable)
+    //   - description: string (required, 1..2000 chars, immutable)
+    //   - reporterName: string (required, 0..80 chars, immutable)
+    //   - reporterUnit: string (required, 0..80 chars, immutable)
+    //   - pageTab: string (required, 1..64 chars, immutable)
+    //   - activeRole: string (required, 'ADMIN' | 'BU_HEAD' | 'AM', immutable)
+    //   - status: string (required, 'OPEN' on create; 'OPEN' | 'REVIEWING' | 'RESOLVED' on update)
+    //   - authorUid: string (required, == request.auth.uid on create, 1..128 chars, immutable)
+    //   - createdAt: string (required, 1..64 chars, immutable)
+    //   - updatedAt: string (required, 1..64 chars)
+    //
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the caller is authenticated (including Anonymous Auth) with a valid UID
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Check if the caller owns a resource by UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Ensure authorUid matches the caller's UID on create
+    function uidUnchanged() {
+      return isOwner(request.resource.data.authorUid);
+    }
+
+    // Ensure authorUid is not modified on update
+    function uidNotModified() {
+      return request.resource.data.authorUid == resource.data.authorUid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate string type and length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidSandboxFeedback(data, feedbackId) {
+      let allFields = [
+        'id',
+        'category',
+        'module',
+        'priority',
+        'description',
+        'reporterName',
+        'reporterUnit',
+        'pageTab',
+        'activeRole',
+        'status',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, allFields)
+        && hasOnlyAllowedFields(data, allFields)
+        && isValidString(data.id, 1, 128)
+        && data.id == feedbackId
+        && data.category is string
+        && data.category in ['bug', 'improvement', 'feature', 'ux', 'other']
+        && data.module is string
+        && data.module in [
+          'travel',
+          'travelBriefing',
+          'pipeline',
+          'accounts',
+          'activities',
+          'dashboard',
+          'metrics',
+          'settings',
+          'general'
+        ]
+        && data.priority is string
+        && data.priority in ['HIGH', 'MEDIUM', 'LOW']
+        && isValidString(data.description, 1, 2000)
+        && isValidString(data.reporterName, 0, 80)
+        && isValidString(data.reporterUnit, 0, 80)
+        && isValidString(data.pageTab, 1, 64)
+        && data.activeRole is string
+        && data.activeRole in ['ADMIN', 'BU_HEAD', 'AM']
+        && data.status is string
+        && data.status in ['OPEN', 'REVIEWING', 'RESOLVED']
+        && isValidString(data.authorUid, 1, 128)
+        && isValidString(data.createdAt, 1, 64)
+        && isValidString(data.updatedAt, 1, 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /sandboxFeedbacks/{feedbackId} {
+      // Any authenticated sandbox user (Anonymous Auth) can read and list feedbacks
+      allow read: if isAuthenticated();
+
+      // Authenticated users can submit new feedback with initial status 'OPEN' and own UID
+      allow create: if isAuthenticated()
+        && isValidSandboxFeedback(request.resource.data, feedbackId)
+        && request.resource.data.status == 'OPEN'
+        && uidUnchanged();
+
+      // Authenticated users can only update workflow status & updatedAt; all other fields are immutable
+      allow update: if isAuthenticated()
+        && isValidSandboxFeedback(request.resource.data, feedbackId)
+        && uidNotModified()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      // Feedback items cannot be deleted from clients
+      allow delete: if false;
+    }
+
+    // Default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

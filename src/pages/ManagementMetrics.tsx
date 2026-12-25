@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { CompanyCombobox } from '../components/CompanyCombobox';
 import { useAuth } from '../context/AuthContext';
 import { useLayout } from '../context/LayoutContext';
 import {
@@ -22,6 +23,7 @@ import type {
 } from '../services/db';
 import { exportToCsv } from '../utils/exportCsv';
 import { getLocalTodayIso, parseLocalCalendarDate } from '../utils/dateUtils';
+import { formatCompactUsd } from '../utils/currency';
 import {
   BarChart3,
   FolderTree,
@@ -71,8 +73,8 @@ export const ManagementMetrics: React.FC = () => {
         db.getOrganizations(),
         db.getUsers(),
         db.getCompanies(),
-        db.getStages(true),
-        db.getActivityTypes(),
+        db.getStages(true, 'BD'),
+        db.getActivityTypes('BD'),
         db.getSalesTargets(),
       ]);
       setOrganizations(orgs);
@@ -113,6 +115,7 @@ export const ManagementMetrics: React.FC = () => {
       try {
         setLoading(true);
         const filters = {
+          domain: 'BD' as const,
           orgId: selectedOrgId || undefined,
           userId: selectedUserId || undefined,
           companyId: selectedCompanyId || undefined,
@@ -146,8 +149,7 @@ export const ManagementMetrics: React.FC = () => {
     [activityTypes]
   );
 
-  const formatCompact = (val: number) =>
-    val >= 10000 ? `NT$ ${(val / 10000).toFixed(0)} 萬` : `NT$ ${Math.round(val).toLocaleString()}`;
+  const formatCompact = (val: number) => formatCompactUsd(val);
 
   const computeOppStats = (list: Opportunity[]) => {
     const open = list.filter(o => (stageMap.get(o.stageId)?.outcome || 'OPEN') === 'OPEN');
@@ -382,11 +384,11 @@ export const ManagementMetrics: React.FC = () => {
   // =========================================================================
   const dealSizeBuckets = useMemo(() => {
     const defs = [
-      { id: 'b1', label: '< 50 萬', min: 0, max: 500000 },
-      { id: 'b2', label: '50 – 150 萬', min: 500000, max: 1500000 },
-      { id: 'b3', label: '150 – 300 萬', min: 1500000, max: 3000000 },
-      { id: 'b4', label: '300 – 500 萬', min: 3000000, max: 5000000 },
-      { id: 'b5', label: '≥ 500 萬', min: 5000000, max: Infinity },
+      { id: 'b1', label: '< US$10K', min: 0, max: 10000 },
+      { id: 'b2', label: 'US$10K – 50K', min: 10000, max: 50000 },
+      { id: 'b3', label: 'US$50K – 150K', min: 50000, max: 150000 },
+      { id: 'b4', label: 'US$150K – 300K', min: 150000, max: 300000 },
+      { id: 'b5', label: '≥ US$300K', min: 300000, max: Infinity },
     ];
     const nonLost = opportunities.filter(o => stageMap.get(o.stageId)?.outcome !== 'LOST');
     const totalCount = nonLost.length;
@@ -454,13 +456,13 @@ export const ManagementMetrics: React.FC = () => {
     const headers = [
       '期間',
       '新建商機數',
-      '新建商機總額(NTD)',
+      '新建商機總額(USD)',
       '成交案數',
-      '成交金額(NTD)',
+      '成交金額(USD)',
       '流失案數',
       '活動次數',
       '活動完成率(%)',
-      '目標金額(NTD)',
+      '目標金額(USD)',
       '達成率(%)',
     ];
     const rows = periodReportRows.map(r => [
@@ -475,7 +477,7 @@ export const ManagementMetrics: React.FC = () => {
       r.targetAmt,
       r.achievePct !== null ? r.achievePct.toFixed(1) : '-',
     ]);
-    exportToCsv(`EZB2B_管理指標_${periodMode}_${getLocalTodayIso()}.csv`, headers, rows);
+    exportToCsv(`ARM_管理指標_${periodMode}_${getLocalTodayIso()}.csv`, headers, rows);
   };
 
   if (loading) {
@@ -563,19 +565,18 @@ export const ManagementMetrics: React.FC = () => {
           )}
 
           <div className="flex items-center gap-1.5">
-            <Building2 className={`w-4 h-4 ${theme.accentText}`} />
-            <select
+            <Building2 className={`w-4 h-4 ${theme.accentText} flex-shrink-0`} aria-hidden="true" />
+            <CompanyCombobox
+              companies={companies}
               value={selectedCompanyId}
-              onChange={e => setSelectedCompanyId(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="" className="bg-white dark:bg-slate-950">全部客戶</option>
-              {companies.map(c => (
-                <option key={c.id} value={c.id} className="bg-white dark:bg-slate-950">
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedCompanyId}
+              allowEmpty
+              emptyLabel="全部客戶"
+              ariaLabel="篩選客戶"
+              size="sm"
+              className="w-44 sm:w-52"
+              priorityIds={opportunities.map(o => o.companyId).filter(Boolean)}
+            />
           </div>
 
           <button
@@ -741,7 +742,7 @@ export const ManagementMetrics: React.FC = () => {
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 text-xs">
             {activityTypes.map(t => (
               <div key={t.id} className="space-y-1">
-                <label className="block font-bold text-slate-600 dark:text-slate-300 truncate">{t.name} (NTD/次)</label>
+                <label className="block font-bold text-slate-600 dark:text-slate-300 truncate">{t.name} (USD/次)</label>
                 <input
                   type="number"
                   min="0"
@@ -772,7 +773,7 @@ export const ManagementMetrics: React.FC = () => {
                 <th scope="col" className="py-2.5 px-3 font-bold text-center">活動完成率</th>
                 <th scope="col" className="py-2.5 px-3 font-bold text-center">最近互動日</th>
                 <th scope="col" className="py-2.5 px-3 font-bold text-right">
-                  量化總額 {hasAnyUnitCost ? '(NTD)' : '(未設單價)'}
+                  量化總額 {hasAnyUnitCost ? '(USD)' : '(未設單價)'}
                 </th>
               </tr>
             </thead>
@@ -809,7 +810,7 @@ export const ManagementMetrics: React.FC = () => {
                     )}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {hasAnyUnitCost ? `NT$ ${row.quantifiedCost.toLocaleString()}` : '—'}
+                    {hasAnyUnitCost ? `US$${Math.round(row.quantifiedCost).toLocaleString('en-US')}` : '—'}
                   </td>
                 </tr>
               ))}

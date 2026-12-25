@@ -5,6 +5,7 @@ import { db, getEligibleSalesReps, getVisibleOrgsForUser } from '../services/db'
 import type { Company, Contact, Opportunity, Activity, Stage, Organization, User } from '../services/db';
 import { exportToCsv } from '../utils/exportCsv';
 import { getLocalTodayIso } from '../utils/dateUtils';
+import { formatCompactUsd } from '../utils/currency';
 import { inferPreviewTags, getTagToneClass } from '../utils/aiTagPreview';
 import {
   Building2,
@@ -84,6 +85,7 @@ export const Accounts: React.FC<AccountsProps> = ({ setActiveTab }) => {
     if (!currentUser) return;
     const load = async () => {
       const filters = {
+        domain: 'BD' as const,
         orgId: selectedOrgId || undefined,
         userId: selectedUserId || undefined,
       };
@@ -92,7 +94,7 @@ export const Accounts: React.FC<AccountsProps> = ({ setActiveTab }) => {
         db.getContacts(),
         db.getOpportunities(currentUser.role, currentUser.id, filters),
         db.getActivities(),
-        db.getStages(true),
+        db.getStages(true, 'BD'),
       ]);
       setCompanies(comps);
       setContacts(conts);
@@ -159,11 +161,10 @@ export const Accounts: React.FC<AccountsProps> = ({ setActiveTab }) => {
     });
   };
 
-  const formatCompact = (val: number) =>
-    val >= 10000 ? `NT$ ${(val / 10000).toFixed(0)} 萬` : `NT$ ${val.toLocaleString()}`;
+  const formatCompact = (val: number) => formatCompactUsd(val);
 
   const handleExportAccounts = () => {
-    const headers = ['客戶公司', '產業別', '聯絡人數', '活躍商機數', '月估總金額(NTD)', '加權預估金額(NTD)', '活動總數', 'AI關鍵字預覽標籤'];
+    const headers = ['客戶公司', '產業別', '聯絡人數', '活躍商機數', '月估總金額(USD)', '加權預估金額(USD)', '活動總數', 'AI關鍵字預覽標籤'];
     const rows = filteredCompanies.map(c => {
       const m = getCompanyMetrics(c.id);
       return [
@@ -177,7 +178,7 @@ export const Accounts: React.FC<AccountsProps> = ({ setActiveTab }) => {
         m.tags.map(t => `#${t.label}`).join(' '),
       ];
     });
-    exportToCsv(`CRM_客戶總覽_${getLocalTodayIso()}.csv`, headers, rows);
+    exportToCsv(`ARM_客戶總覽_${getLocalTodayIso()}.csv`, headers, rows);
   };
 
   const handleGoToPipeline = (companyId: string) => {

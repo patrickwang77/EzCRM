@@ -15,22 +15,33 @@ import { firestoreDb } from './firebase';
 import type {
   Activity,
   ActivityTypeConfig,
+  ArmDomain,
   BudgetItemConfig,
   Company,
   Contact,
   Opportunity,
+  OpportunityTitleIndexEntry,
   Organization,
+  PeriodicReport,
   ProductLine,
+  RoleConfig,
   SalesTarget,
   Stage,
   StageOutcome,
   User,
 } from './db';
-import { getDescendantOrgIds } from './db';
+import {
+  getDescendantOrgIds,
+  hashOpportunityTitle,
+  normalizeEmployeeId,
+  sanitizeCollaboratorUserIds,
+  sortActivityTypes,
+} from './db';
 import { getLocalTodayIso } from '../utils/dateUtils';
 
 const COLLECTIONS = {
   ORGANIZATIONS: 'organizations',
+  ROLE_CONFIGS: 'roleConfigs',
   USERS: 'users',
   ALLOWLIST: 'allowlist',
   COMPANIES: 'companies',
@@ -40,14 +51,24 @@ const COLLECTIONS = {
   PRODUCT_LINES: 'productLines',
   BUDGET_ITEMS: 'budgetItems',
   OPPORTUNITIES: 'opportunities',
+  OPPORTUNITY_TITLE_INDEX: 'opportunityTitleIndex',
   ACTIVITIES: 'activities',
   SALES_TARGETS: 'salesTargets',
+  PERIODIC_REPORTS: 'periodicReports',
 } as const;
 
 let currentSessionUser: User | null = null;
+let companiesCache: Company[] | null = null;
+let companiesInFlight: Promise<Company[]> | null = null;
+
+const invalidateCompaniesCache = (): void => {
+  companiesCache = null;
+  companiesInFlight = null;
+};
 
 export const setFirestoreSessionUser = (user: User | null): void => {
   currentSessionUser = user;
+  invalidateCompaniesCache();
 };
 
 export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
@@ -238,13 +259,24 @@ export const firestoreAdapter = {
       throw new Error('請輸入有效的 Email');
     }
 
-    const [allowSnap, existingUserSnap] = await Promise.all([
+    const [allowSnap, existingUserSnap, allUsers] = await Promise.all([
       getDoc(doc(db, COLLECTIONS.ALLOWLIST, normalizedEmail)),
       getDoc(doc(db, COLLECTIONS.USERS, user.id)),
+      readCollection<User>(COLLECTIONS.USERS),
     ]);
 
     if (allowSnap.exists() && allowSnap.data()?.userId !== user.id) {
       throw new Error(`Email「${normalizedEmail}」已指派給其他人員帳號`);
+    }
+
+    const normalizedEmpId = normalizeEmployeeId(user.employeeId);
+    if (normalizedEmpId) {
+      const dupEmp = allUsers.find(
+        u => u.id !== user.id && normalizeEmployeeId(u.employeeId) === normalizedEmpId
+      );
+      if (dupEmp) {
+        throw new Error(`員工編號「${normalizedEmpId}」已指派給其他人員（${dupEmp.name}），不可重複`);
+      }
     }
 
     const existingUser = existingUserSnap.exists() ? (existingUserSnap.data() as User) : null;
@@ -253,6 +285,7 @@ export const firestoreAdapter = {
     const savedUser: User = stripUndefined({
       ...user,
       email: normalizedEmail,
+      employeeId: normalizedEmpId,
     });
 
     const batch = writeBatch(db);
@@ -315,13 +348,28 @@ export const firestoreAdapter = {
 
   // Companies
   getCompanies: async (): Promise<Company[]> => {
-    return readCollection<Company>(COLLECTIONS.COMPANIES);
+    if (companiesCache) {
+      return [...companiesCache];
+    }
+    if (!companiesInFlight) {
+      companiesInFlight = readCollection<Company>(COLLECTIONS.COMPANIES)
+        .then(list => {
+          companiesCache = list;
+          return list;
+        })
+        .finally(() => {
+          companiesInFlight = null;
+        });
+    }
+    const list = await companiesInFlight;
+    return [...list];
   },
 
   saveCompany: async (comp: Company): Promise<Company> => {
     const db = requireDb();
     const clean = stripUndefined(comp);
     await setDoc(doc(db, COLLECTIONS.COMPANIES, comp.id), clean);
+    invalidateCompaniesCache();
     return clean;
   },
 
@@ -348,10 +396,26 @@ export const firestoreAdapter = {
     ]);
 
     const oppIds = new Set(oppsSnap.docs.map(d => d.id));
+    const idxRefsToDelete = await Promise.all(
+      oppsSnap.docs.map(async d => {
+        const oppData = d.data() as Opportunity;
+        const hash = oppData.title ? await hashOpportunityTitle(oppData.title) : '';
+        if (!hash) return null;
+        const idxRef = doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, hash);
+        const idxSnap = await getDoc(idxRef);
+        if (idxSnap.exists() && (idxSnap.data() as OpportunityTitleIndexEntry).opportunityId === d.id) {
+          return idxRef;
+        }
+        return null;
+      })
+    );
     const batch = writeBatch(db);
     batch.delete(doc(db, COLLECTIONS.COMPANIES, id));
     contactsSnap.forEach(d => batch.delete(d.ref));
     oppsSnap.forEach(d => batch.delete(d.ref));
+    for (const ref of idxRefsToDelete) {
+      if (ref) batch.delete(ref);
+    }
     actsSnap.forEach(d => {
       const act = d.data() as Activity;
       if (oppIds.has(act.opportunityId)) {
@@ -360,6 +424,7 @@ export const firestoreAdapter = {
     });
 
     await batch.commit();
+    invalidateCompaniesCache();
     return true;
   },
 
@@ -388,9 +453,62 @@ export const firestoreAdapter = {
     return true;
   },
 
+  // Role Configs
+  getRoleConfigs: async (defaults: RoleConfig[]): Promise<RoleConfig[]> => {
+    const db = requireDb();
+    const snap = await getDocs(collection(db, COLLECTIONS.ROLE_CONFIGS));
+    return snap.empty ? defaults : snap.docs.map(d => d.data() as RoleConfig);
+  },
+
+  saveRoleConfig: async (roleCfg: RoleConfig): Promise<RoleConfig> => {
+    const db = requireDb();
+    const clean = stripUndefined(roleCfg);
+    await setDoc(doc(db, COLLECTIONS.ROLE_CONFIGS, clean.id), clean);
+    return clean;
+  },
+
+  deleteRoleConfig: async (id: string): Promise<boolean> => {
+    const db = requireDb();
+    const usersSnap = await getDocs(
+      query(collection(db, COLLECTIONS.USERS), where('customRoleId', '==', id))
+    );
+    if (!usersSnap.empty) {
+      throw new Error(`此角色目前仍有 ${usersSnap.size} 位人員使用中，請先調整人員角色後再刪除`);
+    }
+    await deleteDoc(doc(db, COLLECTIONS.ROLE_CONFIGS, id));
+    return true;
+  },
+
+  // Periodic Reports
+  getPeriodicReports: async (userId?: string): Promise<PeriodicReport[]> => {
+    const db = requireDb();
+    const col = collection(db, COLLECTIONS.PERIODIC_REPORTS);
+    const q = userId ? query(col, where('userId', '==', userId)) : col;
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(d => d.data() as PeriodicReport)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  },
+
+  savePeriodicReport: async (report: PeriodicReport): Promise<PeriodicReport> => {
+    const db = requireDb();
+    const clean = stripUndefined(report);
+    await setDoc(doc(db, COLLECTIONS.PERIODIC_REPORTS, clean.id), clean);
+    return clean;
+  },
+
+  deletePeriodicReport: async (id: string): Promise<boolean> => {
+    const db = requireDb();
+    await deleteDoc(doc(db, COLLECTIONS.PERIODIC_REPORTS, id));
+    return true;
+  },
+
   // Stages
-  getStages: async (onlyActive = false): Promise<Stage[]> => {
+  getStages: async (onlyActive = false, domain?: ArmDomain): Promise<Stage[]> => {
     let list = await readCollection<Stage>(COLLECTIONS.STAGES);
+    if (domain) {
+      list = list.filter(s => (s.domain || 'BD') === domain);
+    }
     if (onlyActive) {
       list = list.filter(s => s.isActive);
     }
@@ -401,24 +519,33 @@ export const firestoreAdapter = {
     const db = requireDb();
     const list = await readCollection<Stage>(COLLECTIONS.STAGES);
     const existing = list.find(s => s.id === stage.id);
-    const outcome: StageOutcome = existing?.outcome || stage.outcome || 'OPEN';
+    const domain: ArmDomain = existing?.domain || stage.domain || 'BD';
+    const isBD = domain === 'BD';
+    const outcome: StageOutcome = isBD ? (existing?.outcome || stage.outcome || 'OPEN') : 'OPEN';
 
     const enforced: Stage = stripUndefined({
       ...stage,
+      domain,
       outcome,
-      defaultWinProbability:
-        outcome === 'WON' || outcome === 'LOST'
+      defaultWinProbability: isBD
+        ? outcome === 'WON' || outcome === 'LOST'
           ? 100
-          : Math.max(1, Math.min(99, stage.defaultWinProbability)),
-      isActive: outcome === 'WON' || outcome === 'LOST' ? true : stage.isActive,
+          : Math.max(1, Math.min(99, stage.defaultWinProbability))
+        : 0,
+      isActive: isBD && (outcome === 'WON' || outcome === 'LOST') ? true : stage.isActive,
     });
 
-    if (outcome === 'OPEN' && !enforced.isActive) {
-      const otherActiveOpen = list.filter(
-        s => s.id !== enforced.id && s.outcome === 'OPEN' && s.isActive
+    const sameDomain = list.filter(s => (s.domain || 'BD') === domain);
+    if (!enforced.isActive) {
+      const otherActive = sameDomain.filter(
+        s => s.id !== enforced.id && s.isActive && (!isBD || s.outcome === 'OPEN')
       );
-      if (otherActiveOpen.length === 0) {
-        throw new Error('管線至少必須保留 1 個啟用的進行中階段（含 BD Won 與 BD Lost 最少 3 階段）');
+      if (otherActive.length === 0) {
+        throw new Error(
+          isBD
+            ? '商機開發管線至少必須保留 1 個啟用的進行中階段'
+            : '此領域至少必須保留 1 個啟用的階段'
+        );
       }
     }
 
@@ -443,22 +570,30 @@ export const firestoreAdapter = {
     const target = list.find(s => s.id === id);
     if (!target) return false;
 
-    if (target.outcome === 'WON' || target.outcome === 'LOST') {
-      throw new Error('BD Won 與 BD Lost 為必要結案階段，不可刪除');
+    const domain: ArmDomain = target.domain || 'BD';
+    const isBD = domain === 'BD';
+
+    if (isBD && (target.outcome === 'WON' || target.outcome === 'LOST')) {
+      throw new Error('Case Awarded 與 Case Lost 為商機開發必要結案階段，不可刪除');
     }
 
-    const remainingActiveOpen = list.filter(
-      s => s.id !== id && s.outcome === 'OPEN' && s.isActive
+    const sameDomain = list.filter(s => (s.domain || 'BD') === domain);
+    const remainingActive = sameDomain.filter(
+      s => s.id !== id && s.isActive && (!isBD || s.outcome === 'OPEN')
     );
-    if (remainingActiveOpen.length === 0) {
-      throw new Error('管線至少必須保留 1 個進行中階段（含 BD Won 與 BD Lost 最少 3 階段）');
+    if (remainingActive.length === 0) {
+      throw new Error(
+        isBD
+          ? '商機開發管線至少必須保留 1 個進行中階段'
+          : '此領域至少必須保留 1 個啟用的階段'
+      );
     }
 
     const oppsInStage = await getDocs(
       query(collection(db, COLLECTIONS.OPPORTUNITIES), where('stageId', '==', id))
     );
     if (!oppsInStage.empty) {
-      throw new Error(`此階段目前仍有 ${oppsInStage.size} 筆商機，請先移動商機後再刪除`);
+      throw new Error(`此階段目前仍有 ${oppsInStage.size} 筆案件，請先移動後再刪除`);
     }
 
     await deleteDoc(doc(db, COLLECTIONS.STAGES, id));
@@ -466,8 +601,10 @@ export const firestoreAdapter = {
   },
 
   // Activity Types
-  getActivityTypes: async (): Promise<ActivityTypeConfig[]> => {
-    return readCollection<ActivityTypeConfig>(COLLECTIONS.ACTIVITY_TYPES);
+  getActivityTypes: async (domain?: ArmDomain): Promise<ActivityTypeConfig[]> => {
+    const list = await readCollection<ActivityTypeConfig>(COLLECTIONS.ACTIVITY_TYPES);
+    const filtered = domain ? list.filter(t => (t.domain || 'BD') === domain) : list;
+    return sortActivityTypes(filtered);
   },
 
   saveActivityType: async (type: ActivityTypeConfig): Promise<ActivityTypeConfig> => {
@@ -477,22 +614,58 @@ export const firestoreAdapter = {
     return clean;
   },
 
+  saveActivityTypesOrder: async (items: ActivityTypeConfig[]): Promise<ActivityTypeConfig[]> => {
+    if (items.length === 0) return [];
+    const db = requireDb();
+    const batch = writeBatch(db);
+    const cleaned = items.map(t => stripUndefined(t));
+    for (const item of cleaned) {
+      batch.set(doc(db, COLLECTIONS.ACTIVITY_TYPES, item.id), item);
+    }
+    await batch.commit();
+    return cleaned;
+  },
+
   deleteActivityType: async (id: string): Promise<boolean> => {
     const db = requireDb();
     await deleteDoc(doc(db, COLLECTIONS.ACTIVITY_TYPES, id));
     return true;
   },
 
-  // Opportunities (RBAC-aware Firestore query for AM)
-  getRawOpportunities: async (): Promise<Opportunity[]> => {
+  // Opportunities (RBAC-aware Firestore query for AM; optional collaboration fetch)
+  getRawOpportunities: async (includeCollaborations = false): Promise<Opportunity[]> => {
     const db = requireDb();
     if (currentSessionUser?.role === 'AM') {
-      const snap = await getDocs(
+      const ownedPromise = getDocs(
         query(collection(db, COLLECTIONS.OPPORTUNITIES), where('userId', '==', currentSessionUser.id))
       );
-      return snap.docs.map(d => d.data() as Opportunity);
+      if (!includeCollaborations) {
+        const snap = await ownedPromise;
+        return snap.docs.map(d => d.data() as Opportunity);
+      }
+      const collabPromise = getDocs(
+        query(
+          collection(db, COLLECTIONS.OPPORTUNITIES),
+          where('collaboratorUserIds', 'array-contains', currentSessionUser.id)
+        )
+      );
+      const [ownedSnap, collabSnap] = await Promise.all([ownedPromise, collabPromise]);
+      const byId = new Map<string, Opportunity>();
+      ownedSnap.forEach(d => byId.set(d.id, d.data() as Opportunity));
+      collabSnap.forEach(d => byId.set(d.id, d.data() as Opportunity));
+      return Array.from(byId.values());
     }
     return readCollection<Opportunity>(COLLECTIONS.OPPORTUNITIES);
+  },
+
+  lookupOpportunityByExactTitle: async (
+    rawTitle: string
+  ): Promise<OpportunityTitleIndexEntry | null> => {
+    const titleHash = await hashOpportunityTitle(rawTitle);
+    if (!titleHash) return null;
+    const db = requireDb();
+    const snap = await getDoc(doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, titleHash));
+    return snap.exists() ? (snap.data() as OpportunityTitleIndexEntry) : null;
   },
 
   getOpportunityById: async (id: string): Promise<Opportunity | undefined> => {
@@ -503,27 +676,58 @@ export const firestoreAdapter = {
 
   saveOpportunity: async (opp: Opportunity): Promise<Opportunity> => {
     const db = requireDb();
-    const [users, stagesRaw, existingSnap] = await Promise.all([
+    const trimmedTitle = (opp.title || '').trim();
+    const newHash = await hashOpportunityTitle(trimmedTitle);
+    if (!newHash) {
+      throw new Error('請輸入有效的商機／專案名稱');
+    }
+
+    const [users, stagesRaw, existingSnap, existingIdxSnap] = await Promise.all([
       readCollection<User>(COLLECTIONS.USERS),
       readCollection<Stage>(COLLECTIONS.STAGES),
       getDoc(doc(db, COLLECTIONS.OPPORTUNITIES, opp.id)),
+      getDoc(doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, newHash)),
     ]);
 
+    if (existingIdxSnap.exists()) {
+      const idxData = existingIdxSnap.data() as OpportunityTitleIndexEntry;
+      if (idxData.opportunityId !== opp.id) {
+        throw new Error(
+          `已有重複或高度相似的商機／專案名稱：「${idxData.title}」，請加上區隔字樣（例如客戶名、數量或期別）`
+        );
+      }
+    }
+
+    const domain: ArmDomain = opp.domain || 'BD';
+    const isBD = domain === 'BD';
     const stages = stagesRaw
-      .filter(s => s.isActive)
+      .filter(s => s.isActive && (s.domain || 'BD') === domain)
       .sort((a, b) => a.displayOrder - b.displayOrder);
     const existing = existingSnap.exists() ? (existingSnap.data() as Opportunity) : undefined;
 
-    const updated: Opportunity = { ...opp };
-    updated.amount = (updated.monthlyQuantity || 0) * (updated.unitPrice || 0);
+    const updated: Opportunity = {
+      ...opp,
+      title: trimmedTitle,
+      domain,
+      collaboratorUserIds: sanitizeCollaboratorUserIds(opp.collaboratorUserIds, opp.userId),
+      collaboratorShowCommercial: Boolean(opp.collaboratorShowCommercial),
+    };
+    if (isBD) {
+      updated.amount = (updated.monthlyQuantity || 0) * (updated.unitPrice || 0);
+    } else {
+      updated.amount = 0;
+      updated.monthlyQuantity = 0;
+      updated.unitPrice = 0;
+      updated.winProbability = 0;
+    }
 
     const amUser = users.find(u => u.id === updated.userId);
     updated.orgId = amUser ? amUser.orgId : null;
 
     if (!updated.stageId && stages.length > 0) {
-      const firstOpen = stages.find(s => s.outcome === 'OPEN') || stages[0];
-      updated.stageId = firstOpen.id;
-      updated.winProbability = firstOpen.defaultWinProbability;
+      const firstStage = isBD ? stages.find(s => s.outcome === 'OPEN') || stages[0] : stages[0];
+      updated.stageId = firstStage.id;
+      updated.winProbability = isBD ? firstStage.defaultWinProbability : 0;
     }
 
     const todayStr = getLocalTodayIso();
@@ -531,7 +735,7 @@ export const firestoreAdapter = {
       updated.createdAt = existing?.createdAt || todayStr;
     }
     const targetStage = stages.find(s => s.id === updated.stageId);
-    if (targetStage?.outcome === 'WON' || targetStage?.outcome === 'LOST') {
+    if (isBD && (targetStage?.outcome === 'WON' || targetStage?.outcome === 'LOST')) {
       updated.winProbability = 100;
       if (!updated.closedAt || (existing && existing.stageId !== updated.stageId)) {
         updated.closedAt =
@@ -542,12 +746,40 @@ export const firestoreAdapter = {
     }
 
     const clean = stripUndefined(updated);
-    await setDoc(doc(db, COLLECTIONS.OPPORTUNITIES, clean.id), clean);
+    const indexEntry: OpportunityTitleIndexEntry = {
+      titleHash: newHash,
+      opportunityId: clean.id,
+      title: clean.title,
+      domain,
+      companyId: clean.companyId || '',
+      ownerUserId: clean.userId,
+    };
+
+    const oldHash = existing?.title ? await hashOpportunityTitle(existing.title) : '';
+    let shouldDeleteOldIdx = false;
+    if (oldHash && oldHash !== newHash) {
+      const oldIdxSnap = await getDoc(doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, oldHash));
+      if (
+        oldIdxSnap.exists() &&
+        (oldIdxSnap.data() as OpportunityTitleIndexEntry).opportunityId === clean.id
+      ) {
+        shouldDeleteOldIdx = true;
+      }
+    }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, COLLECTIONS.OPPORTUNITIES, clean.id), clean);
+    batch.set(doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, newHash), indexEntry);
+    if (shouldDeleteOldIdx) {
+      batch.delete(doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, oldHash));
+    }
+    await batch.commit();
     return clean;
   },
 
   deleteOpportunity: async (id: string): Promise<boolean> => {
     const db = requireDb();
+    const oppRef = doc(db, COLLECTIONS.OPPORTUNITIES, id);
     const actsQuery =
       currentSessionUser?.role === 'AM'
         ? query(
@@ -557,11 +789,23 @@ export const firestoreAdapter = {
           )
         : query(collection(db, COLLECTIONS.ACTIVITIES), where('opportunityId', '==', id));
 
-    const actsSnap = await getDocs(actsQuery);
+    const [oppSnap, actsSnap] = await Promise.all([getDoc(oppRef), getDocs(actsQuery)]);
     const batch = writeBatch(db);
-    batch.delete(doc(db, COLLECTIONS.OPPORTUNITIES, id));
+    batch.delete(oppRef);
+    if (oppSnap.exists()) {
+      const oppData = oppSnap.data() as Opportunity;
+      const hash = oppData.title ? await hashOpportunityTitle(oppData.title) : '';
+      if (hash) {
+        const idxRef = doc(db, COLLECTIONS.OPPORTUNITY_TITLE_INDEX, hash);
+        const idxSnap = await getDoc(idxRef);
+        if (idxSnap.exists() && (idxSnap.data() as OpportunityTitleIndexEntry).opportunityId === id) {
+          batch.delete(idxRef);
+        }
+      }
+    }
     actsSnap.forEach(d => batch.delete(d.ref));
     await batch.commit();
+    invalidateCompaniesCache();
     return true;
   },
 

@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLayout } from '../context/LayoutContext';
 import type { QuickCreateTab } from '../context/LayoutContext';
 import { useFeedback } from '../context/FeedbackContext';
 import { ModalDialog } from './ModalDialog';
+import { CompanyCombobox } from './CompanyCombobox';
+import { DOMAIN_META } from '../config/domains';
 import { getLocalTodayIso, getLocalDateOffsetIso, getLocalDateTimeOffset } from '../utils/dateUtils';
-import { db } from '../services/db';
+import { db, generateId } from '../services/db';
 import type {
   Company,
   User,
@@ -22,7 +24,17 @@ export const GlobalQuickCreateModal: React.FC = () => {
   const { currentUser } = useAuth();
   const { notify } = useFeedback();
   const titleId = useId();
-  const { isQuickCreateOpen, quickCreateTab, closeQuickCreate, bumpDataVersion, theme } = useLayout();
+  const advancedScheduleRef = useRef<HTMLDivElement>(null);
+  const {
+    isQuickCreateOpen,
+    quickCreateTab,
+    closeQuickCreate,
+    bumpDataVersion,
+    theme,
+    activeDomain,
+  } = useLayout();
+  const domainMeta = DOMAIN_META[activeDomain];
+  const isBD = activeDomain === 'BD';
 
   const [tab, setTab] = useState<QuickCreateTab>(quickCreateTab);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -70,10 +82,13 @@ export const GlobalQuickCreateModal: React.FC = () => {
       const [comps, usrs, stgs, prods, opps, actTypes] = await Promise.all([
         db.getCompanies(),
         db.getUsers(),
-        db.getStages(true),
+        db.getStages(true, activeDomain),
         db.getProductLines(),
-        db.getOpportunities(currentUser.role, currentUser.id),
-        db.getActivityTypes(),
+        db.getOpportunities(currentUser.role, currentUser.id, {
+          domain: activeDomain,
+          includeCollaborations: true,
+        }),
+        db.getActivityTypes(activeDomain),
       ]);
       setCompanies(comps);
       setUsers(usrs);
@@ -83,13 +98,13 @@ export const GlobalQuickCreateModal: React.FC = () => {
       setActivityTypes(actTypes);
 
       setOppTitle('');
-      setOppCompanyId(comps[0]?.id || '');
+      setOppCompanyId(isBD ? comps[0]?.id || '' : '');
       setOppUserId(
         currentUser.role === 'AM'
           ? currentUser.id
           : usrs.find(u => u.role === 'AM')?.id || currentUser.id
       );
-      setOppProductLineId(prods[0]?.id || '');
+      setOppProductLineId(isBD ? prods[0]?.id || '' : '');
       setOppQty('');
       setOppPrice('');
       setInlineNewComp(false);
@@ -99,7 +114,7 @@ export const GlobalQuickCreateModal: React.FC = () => {
       setOppSchedules(stgs[0] ? { [stgs[0].id]: getLocalTodayIso() } : {});
 
       setActOppId(opps[0]?.id || '');
-      setActType(actTypes[0]?.name || '待辦任務');
+      setActType(actTypes[0]?.name || 'Daily Contact');
       setActDesc('');
       setActDueDate(getLocalDateTimeOffset(1, 10, 0).replace(' ', 'T'));
 
@@ -110,7 +125,7 @@ export const GlobalQuickCreateModal: React.FC = () => {
       setContactPhone('');
     };
     load();
-  }, [isQuickCreateOpen, currentUser]);
+  }, [isQuickCreateOpen, currentUser, activeDomain, isBD]);
 
   if (!isQuickCreateOpen) return null;
 
@@ -134,14 +149,14 @@ export const GlobalQuickCreateModal: React.FC = () => {
       finalCompanyId = newComp.id;
     }
 
-    if (!finalCompanyId) {
+    if (isBD && !finalCompanyId) {
       notify('請選擇或建立客戶公司', 'warning');
       return;
     }
 
     const firstStage = stages[0];
-    const qty = parseInt(oppQty) || 0;
-    const price = parseFloat(oppPrice) || 0;
+    const qty = isBD ? parseInt(oppQty) || 0 : 0;
+    const price = isBD ? parseFloat(oppPrice) || 0 : 0;
     const defaultClose = getLocalDateOffsetIso(45);
 
     // Determine latest scheduled date or default
@@ -155,15 +170,16 @@ export const GlobalQuickCreateModal: React.FC = () => {
     }
 
     const opp: Opportunity = {
-      id: `opp-${Date.now()}`,
-      companyId: finalCompanyId,
+      id: generateId(isBD ? 'opp' : activeDomain === 'PRODUCT' ? 'proj' : 'ops'),
+      domain: activeDomain,
+      companyId: finalCompanyId || '',
       userId: oppUserId || currentUser?.id || 'user-3',
       stageId: firstStage?.id || 'stage-1',
       title: oppTitle.trim(),
       amount: qty * price,
-      winProbability: firstStage?.defaultWinProbability ?? 10,
+      winProbability: isBD ? firstStage?.defaultWinProbability ?? 10 : 0,
       expectedCloseDate: latestDate,
-      productLineId: oppProductLineId,
+      productLineId: isBD ? oppProductLineId : '',
       monthlyQuantity: qty,
       unitPrice: price,
       orgId: null,
@@ -173,7 +189,7 @@ export const GlobalQuickCreateModal: React.FC = () => {
 
     await db.saveOpportunity(opp);
     bumpDataVersion();
-    notify('已建立新商機', 'success');
+    notify(`已建立新${domainMeta.entityLabel}`, 'success');
     closeQuickCreate();
   };
 
@@ -239,9 +255,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
       lightDismiss
       className="max-w-xl"
     >
-      <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-800 dark:text-slate-100">
+      <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[90dvh] text-slate-800 dark:text-slate-100">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <div className="shrink-0 px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
           <div>
             <h1 id={titleId} className="text-base font-extrabold text-slate-800 dark:text-white flex items-center gap-2">
               <Plus className={`w-4 h-4 ${theme.accentText}`} aria-hidden="true" />
@@ -262,9 +278,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
         </div>
 
         {/* Tabs */}
-        <div className="px-6 pt-3 flex gap-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
+        <div className="shrink-0 px-6 pt-3 flex gap-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
           {[
-            { id: 'opp' as const, label: '新增商機', icon: Briefcase },
+            { id: 'opp' as const, label: `新增${domainMeta.entityLabel}`, icon: Briefcase },
             { id: 'act' as const, label: '登記活動', icon: CheckSquare },
             { id: 'comp' as const, label: '新增客戶與窗口', icon: Building2 },
           ].map(item => {
@@ -290,13 +306,16 @@ export const GlobalQuickCreateModal: React.FC = () => {
 
         {/* Body */}
         {tab === 'opp' && (
-          <form onSubmit={handleCreateOpp} className="p-6 space-y-4 text-xs">
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">商機名稱 *</label>
+          <form onSubmit={handleCreateOpp} className="flex flex-col flex-1 min-h-0 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+              <div>
+              <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                {domainMeta.entityLabel}名稱 * <span className="text-[10px] opacity-65">({domainMeta.name})</span>
+              </label>
               <input
                 type="text"
                 required
-                placeholder="例如：TSMC 智慧排程二期專案"
+                placeholder={isBD ? '例如：TSMC 智慧排程二期專案' : activeDomain === 'PRODUCT' ? '例如：次世代模組 EVT 驗證' : '例如：廠區證照審查支援'}
                 value={oppTitle}
                 onChange={e => setOppTitle(e.target.value)}
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
@@ -305,14 +324,18 @@ export const GlobalQuickCreateModal: React.FC = () => {
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="font-bold text-slate-600 dark:text-slate-300">客戶公司 *</label>
-                <button
-                  type="button"
-                  onClick={() => setInlineNewComp(!inlineNewComp)}
-                  className={`text-xs font-bold hover:underline ${theme.accentText}`}
-                >
-                  {inlineNewComp ? '← 回選單選擇現有公司' : '+ 找不到？直接內聯建立新客戶'}
-                </button>
+                <label className="font-bold text-slate-600 dark:text-slate-300">
+                  {isBD ? '客戶公司 *' : '客戶 / 對象 (選填)'}
+                </label>
+                {isBD && (
+                  <button
+                    type="button"
+                    onClick={() => setInlineNewComp(!inlineNewComp)}
+                    className={`text-xs font-bold hover:underline ${theme.accentText}`}
+                  >
+                    {inlineNewComp ? '← 回選單選擇現有公司' : '+ 找不到？直接內聯建立新客戶'}
+                  </button>
+                )}
               </div>
               {inlineNewComp ? (
                 <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -333,37 +356,37 @@ export const GlobalQuickCreateModal: React.FC = () => {
                   />
                 </div>
               ) : (
-                <select
+                <CompanyCombobox
+                  companies={companies}
                   value={oppCompanyId}
-                  onChange={e => setOppCompanyId(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-                >
-                  {companies.map(c => (
-                    <option key={c.id} value={c.id} className="bg-white dark:bg-slate-950">
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setOppCompanyId}
+                  allowEmpty={!isBD}
+                  emptyLabel="無（內部專案／事件）"
+                  ariaLabel="選擇客戶公司"
+                  size="md"
+                />
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className={`grid ${isBD ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
+              {isBD && (
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">Product Line</label>
+                  <select
+                    value={oppProductLineId}
+                    onChange={e => setOppProductLineId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                  >
+                    {productLines.map(p => (
+                      <option key={p.id} value={p.id} className="bg-white dark:bg-slate-950">
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">Product Line</label>
-                <select
-                  value={oppProductLineId}
-                  onChange={e => setOppProductLineId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-                >
-                  {productLines.map(p => (
-                    <option key={p.id} value={p.id} className="bg-white dark:bg-slate-950">
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">負責業務 (AM)</label>
+                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">{domainMeta.ownerLabel}</label>
                 <select
                   value={oppUserId}
                   disabled={currentUser?.role === 'AM'}
@@ -379,42 +402,52 @@ export const GlobalQuickCreateModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">每月數量</label>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={oppQty}
-                  onChange={e => setOppQty(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">預估銷售單價</label>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={oppPrice}
-                  onChange={e => setOppPrice(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">Monthly Deal Revenue (NTD)</label>
-                <div className={`px-3 py-2 rounded-xl border font-mono font-extrabold ${theme.accentSoftBg} ${theme.accentBorder} ${theme.accentText}`}>
-                  NT$ {monthlyRev.toLocaleString()}
+            {isBD && (
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">每月數量</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="0"
+                    value={oppQty}
+                    onChange={e => setOppQty(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">預估單價 (USD)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="0"
+                    value={oppPrice}
+                    onChange={e => setOppPrice(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">Monthly Revenue (USD)</label>
+                  <div className={`px-3 py-2 rounded-xl border font-mono font-extrabold ${theme.accentSoftBg} ${theme.accentBorder} ${theme.accentText}`}>
+                    US${monthlyRev.toLocaleString('en-US')}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* Optional collapsible schedule */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div ref={advancedScheduleRef} className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
               <button
                 type="button"
-                onClick={() => setShowAdvancedOpp(!showAdvancedOpp)}
+                onClick={() => {
+                  const next = !showAdvancedOpp;
+                  setShowAdvancedOpp(next);
+                  if (next) {
+                    requestAnimationFrame(() => {
+                      advancedScheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                  }
+                }}
                 className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between font-bold text-slate-600 dark:text-slate-300"
               >
                 <span>選填：設定各階段目標排程日期 (日後亦可於商機卡片編輯)</span>
@@ -438,8 +471,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
                 </div>
               )}
             </div>
+            </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="shrink-0 px-6 py-3.5 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
               <button
                 type="button"
                 onClick={closeQuickCreate}
@@ -448,15 +482,16 @@ export const GlobalQuickCreateModal: React.FC = () => {
                 取消
               </button>
               <button type="submit" className={`px-5 py-2 rounded-xl font-bold transition-colors ${theme.primaryBtn}`}>
-                建立商機
+                建立{domainMeta.entityLabel}
               </button>
             </div>
           </form>
         )}
 
         {tab === 'act' && (
-          <form onSubmit={handleCreateActivity} className="p-6 space-y-4 text-xs">
-            <div>
+          <form onSubmit={handleCreateActivity} className="flex flex-col flex-1 min-h-0 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+              <div>
               <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">關聯商機 *</label>
               <select
                 required
@@ -511,7 +546,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
               <button
                 type="button"
                 onClick={closeQuickCreate}
@@ -527,8 +564,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
         )}
 
         {tab === 'comp' && (
-          <form onSubmit={handleCreateCompany} className="p-6 space-y-4 text-xs">
-            <div className="grid grid-cols-2 gap-3">
+          <form onSubmit={handleCreateCompany} className="flex flex-col flex-1 min-h-0 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="qc-comp-name" className="block font-bold text-slate-600 dark:text-slate-300 mb-1.5">客戶公司名稱 *</label>
                 <input
@@ -592,7 +630,9 @@ export const GlobalQuickCreateModal: React.FC = () => {
               </div>
             </fieldset>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
               <button
                 type="button"
                 onClick={closeQuickCreate}

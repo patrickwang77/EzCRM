@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { CompanyCombobox } from '../components/CompanyCombobox';
 import { useAuth } from '../context/AuthContext';
 import { useLayout } from '../context/LayoutContext';
 import {
@@ -10,6 +11,7 @@ import {
 import type { Company, Organization, User, StageOutcome } from '../services/db';
 import { exportToCsv } from '../utils/exportCsv';
 import { getLocalTodayIso } from '../utils/dateUtils';
+import { formatCompactUsd, formatUsd } from '../utils/currency';
 import { inferPreviewTags } from '../utils/aiTagPreview';
 import { getStageColor } from '../utils/stageColors';
 import {
@@ -142,6 +144,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
       try {
         setLoading(true);
         const filters = {
+          domain: 'BD' as const,
           orgId: selectedOrgId || undefined,
           userId: selectedUserId || undefined,
           companyId: selectedCompanyId || undefined,
@@ -152,7 +155,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
         const [kpiRes, opps, stages, allActs, allUsers] = await Promise.all([
           db.getAnalyticsKPI(currentUser.role, currentUser.id, filters),
           db.getOpportunities(currentUser.role, currentUser.id, filters),
-          db.getStages(true),
+          db.getStages(true, 'BD'),
           db.getActivities(),
           db.getUsers(),
         ]);
@@ -243,15 +246,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
     loadDashboardData();
   }, [currentUser, selectedOrgId, selectedUserId, selectedCompanyId, startMonth, endMonth, dataVersion, eligibleReps]);
 
-  const formatCurrency = (value: number) =>
-    new Intl.NumberFormat('zh-TW', {
-      style: 'currency',
-      currency: 'TWD',
-      maximumFractionDigits: 0,
-    }).format(value);
+  const formatCurrency = (value: number) => formatUsd(value);
 
-  const formatCompactCurrency = (value: number) =>
-    value >= 10000 ? `${(value / 10000).toFixed(0)} 萬` : `${value}`;
+  const formatCompactCurrency = (value: number) => formatCompactUsd(value);
 
   const renderOrgOptions = (parentId: string | null, depth = 0, visited = new Set<string>()) => {
     const visibleIds = new Set(visibleOrgs.map(o => o.id));
@@ -297,7 +294,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
   };
 
   const handleExportReport = () => {
-    const headers = ['銷售階段', '階段類型', '商機個數', '原始預估金額(NTD)', '加權預估金額(NTD)'];
+    const headers = ['銷售階段', '階段類型', '商機個數', '原始預估金額(USD)', '加權預估金額(USD)'];
     const rows = funnelData.map(d => [
       d.stageName,
       d.outcome,
@@ -305,7 +302,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
       d.originalAmount,
       Math.round(d.weightedAmount),
     ]);
-    exportToCsv(`EZB2B_銷售漏斗分析_${getLocalTodayIso()}.csv`, headers, rows);
+    exportToCsv(`ARM_銷售漏斗分析_${getLocalTodayIso()}.csv`, headers, rows);
   };
 
   const renderSVGFunnel = () => {
@@ -610,20 +607,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ setActiveTab }) => {
 
           {/* Company Slicer */}
           <div className="flex items-center gap-1.5">
-            <Building2 className={`w-4 h-4 ${theme.accentText}`} aria-hidden="true" />
-            <select
-              aria-label="篩選客戶公司"
+            <Building2 className={`w-4 h-4 ${theme.accentText} flex-shrink-0`} aria-hidden="true" />
+            <CompanyCombobox
+              companies={companies}
               value={selectedCompanyId}
-              onChange={e => setSelectedCompanyId(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold"
-            >
-              <option value="" className="bg-white dark:bg-slate-950">全部客戶公司</option>
-              {companies.map(c => (
-                <option key={c.id} value={c.id} className="bg-white dark:bg-slate-950">
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedCompanyId}
+              allowEmpty
+              emptyLabel="全部客戶公司"
+              ariaLabel="篩選客戶公司"
+              size="sm"
+              className="w-44 sm:w-52"
+            />
           </div>
 
           {hasAnyFilter && (

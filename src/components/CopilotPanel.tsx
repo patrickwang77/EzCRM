@@ -6,11 +6,13 @@ import type { Opportunity, Company, User, Stage, Activity, Contact, ActivityType
 import { inferPreviewTags, getTagToneClass } from '../utils/aiTagPreview';
 import { getStageColor } from '../utils/stageColors';
 import { getLocalDateTimeOffset } from '../utils/dateUtils';
+import { formatCompactUsd } from '../utils/currency';
 import { Sparkles, X, Building2, User as UserIcon, Plus, Phone, Mail, CheckCircle2, Circle } from 'lucide-react';
 
 export const CopilotPanel: React.FC<{ onGoToPipeline?: (companyId: string) => void }> = ({ onGoToPipeline }) => {
   const { currentUser } = useAuth();
-  const { variant, copilotOppId, setCopilotOppId, setIsCopilotOpen, dataVersion, bumpDataVersion, theme } = useLayout();
+  const { variant, activeDomain, copilotOppId, setCopilotOppId, setIsCopilotOpen, dataVersion, bumpDataVersion, theme } = useLayout();
+  const isBD = activeDomain === 'BD';
 
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -27,13 +29,16 @@ export const CopilotPanel: React.FC<{ onGoToPipeline?: (companyId: string) => vo
     if (!currentUser) return;
     const load = async () => {
       const [opps, comps, usrs, stgs, acts, conts, types] = await Promise.all([
-        db.getOpportunities(currentUser.role, currentUser.id),
+        db.getOpportunities(currentUser.role, currentUser.id, {
+          domain: activeDomain,
+          includeCollaborations: true,
+        }),
         db.getCompanies(),
         db.getUsers(),
-        db.getStages(true),
+        db.getStages(true, activeDomain),
         db.getActivities(),
         db.getContacts(),
-        db.getActivityTypes(),
+        db.getActivityTypes(activeDomain),
       ]);
       setOpportunities(opps);
       setCompanies(comps);
@@ -42,13 +47,13 @@ export const CopilotPanel: React.FC<{ onGoToPipeline?: (companyId: string) => vo
       setActivities(acts);
       setContacts(conts);
       setActTypes(types);
-      if (types.length > 0 && !quickType) setQuickType(types[0].name);
-      if (!copilotOppId && opps.length > 0) {
+      if (types.length > 0 && !types.some(t => t.name === quickType)) setQuickType(types[0].name);
+      if ((!copilotOppId || !opps.some(o => o.id === copilotOppId)) && opps.length > 0) {
         setCopilotOppId(opps[0].id);
       }
     };
     load();
-  }, [currentUser, dataVersion]);
+  }, [currentUser, activeDomain, dataVersion]);
 
   const selectedOpp = opportunities.find(o => o.id === copilotOppId) || opportunities[0] || null;
   const company = selectedOpp ? companies.find(c => c.id === selectedOpp.companyId) : null;
@@ -156,10 +161,14 @@ export const CopilotPanel: React.FC<{ onGoToPipeline?: (companyId: string) => vo
                 <span className="inline-flex items-center gap-1">
                   <UserIcon className="w-3 h-3" /> {owner?.name?.split(' ')[0] || '未指派'}
                 </span>
-                <span>·</span>
-                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                  NT$ {(selectedOpp.amount / 10000).toFixed(0)} 萬/月
-                </span>
+                {isBD && (
+                  <>
+                    <span>·</span>
+                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                      {formatCompactUsd(selectedOpp.amount)}/月
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 

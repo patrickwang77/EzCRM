@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { isArmDomain, type ArmDomain } from '../config/domains';
 
 export type LayoutVariant = 'A' | 'B' | 'C';
 export type QuickCreateTab = 'opp' | 'act' | 'comp';
@@ -68,6 +69,8 @@ interface LayoutContextValue {
   setVariant: (v: LayoutVariant) => void;
   showVariantSwitcher: boolean;
   theme: VariantTheme;
+  activeDomain: ArmDomain;
+  setActiveDomain: (d: ArmDomain) => void;
   isQuickCreateOpen: boolean;
   quickCreateTab: QuickCreateTab;
   openQuickCreate: (tab?: QuickCreateTab) => void;
@@ -98,6 +101,25 @@ export const LayoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (saved === 'A' || saved === 'B' || saved === 'C') return saved;
     return defaultVariant;
   });
+
+  const [activeDomain, setActiveDomainState] = useState<ArmDomain>(() => {
+    try {
+      const saved = localStorage.getItem('arm_active_domain');
+      if (isArmDomain(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'BD';
+  });
+
+  const setActiveDomain = (d: ArmDomain) => {
+    setActiveDomainState(d);
+    try {
+      localStorage.setItem('arm_active_domain', d);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [quickCreateTab, setQuickCreateTab] = useState<QuickCreateTab>('opp');
@@ -138,6 +160,8 @@ export const LayoutProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setVariant,
         showVariantSwitcher,
         theme: VARIANT_THEMES[variant],
+        activeDomain,
+        setActiveDomain,
         isQuickCreateOpen,
         quickCreateTab,
         openQuickCreate,

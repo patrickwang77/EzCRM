@@ -47,22 +47,9 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     }
   }, [open]);
 
-  // Listen for native close (Esc, form[method=dialog], closedby="any") and reset returnValue
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    const handleClose = () => {
-      dialog.returnValue = '';
-      onCloseRef.current();
-    };
-    dialog.addEventListener('close', handleClose);
-    return () => dialog.removeEventListener('close', handleClose);
-  }, []);
-
   // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
   useEffect(() => {
-    if (!lightDismiss) return;
+    if (!open || !lightDismiss) return;
     if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) {
       return;
     }
@@ -91,14 +78,14 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       dialog.removeEventListener('pointerdown', onPointerDown);
       dialog.removeEventListener('pointerup', onPointerUp);
     };
-  }, [lightDismiss]);
+  }, [open, lightDismiss]);
 
   if (!open) return null;
 
   const basePlacementClasses =
     placement === 'right'
-      ? 'm-0 ml-auto h-dvh max-h-dvh w-full bg-transparent p-0 border-0 overflow-visible'
-      : 'm-auto w-[calc(100%-2rem)] bg-transparent p-0 border-0 overflow-visible';
+      ? 'm-0 ml-auto h-dvh max-h-dvh w-full bg-transparent p-0 border-0 overflow-hidden'
+      : 'm-auto w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] bg-transparent p-0 border-0 overflow-auto';
 
   const dialogAttrs: Record<string, unknown> = {};
   if (lightDismiss) {
@@ -111,6 +98,12 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       aria-labelledby={ariaLabelledBy}
       aria-label={!ariaLabelledBy ? ariaLabel : undefined}
       className={`${basePlacementClasses} ${className}`}
+      onClose={() => {
+        if (dialogRef.current) {
+          dialogRef.current.returnValue = '';
+        }
+        onCloseRef.current();
+      }}
       {...dialogAttrs}
     >
       {children}

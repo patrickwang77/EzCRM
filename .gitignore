@@ -17,8 +17,11 @@ dist-ssr
 .firebaserc
 .firebase/
 serviceAccountKey.json
+backups/
 firebase-debug.log*
 firestore-debug.log*
+__pycache__/
+*.pyc
 *.local
 
 # Editor directories and files

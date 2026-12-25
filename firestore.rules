@@ -24,9 +24,27 @@ service cloud.firestore {
     //   - email: string (required, valid email, 3..254 chars)
     //   - role: string (required, 'ADMIN' | 'BU_HEAD' | 'AM')
     //   - orgId: string | null (required key, 1..128 chars if string)
+    //   - secondaryOrgIds: list (optional, <= 20 string IDs, 1..128 chars)
+    //   - defaultApproverIds: list (optional, <= 10 string IDs, 1..128 chars)
+    //   - customRoleId: string (optional, 1..128 chars)
+    //   - jobTitle: string (optional, 0..120 chars)
+    //   - employeeId: string (optional, 0..64 chars)
     //   - authUid: string (optional, 1..128 chars) - Firebase Auth UID synced on login
     //   - photoURL: string | null (optional, valid http(s) URL <= 2048 chars if string)
     //   - lastLoginAt: string (optional, 1..64 chars) - ISO timestamp string synced on login
+    //
+    // Collection: roleConfigs
+    // Document ID: {roleId}
+    // Fields:
+    //   - id: string (required, == roleId, 1..128 chars)
+    //   - name: string (required, 1..120 chars)
+    //   - code: string (required, 1..32 chars)
+    //   - permissionLevel: string (required, 'ADMIN' | 'BU_HEAD' | 'AM')
+    //   - allowedDomains: list (required, 1..3 items in ['BD', 'PRODUCT', 'OPS'])
+    //   - canApproveTravel: bool (required)
+    //   - color: string (required, 'rose' | 'amber' | 'sky' | 'emerald' | 'purple' | 'slate')
+    //   - description: string (optional, 0..500 chars)
+    //   - isSystem: bool (optional)
     //
     // Collection: organizations
     // Document ID: {orgId}
@@ -40,6 +58,7 @@ service cloud.firestore {
     // Fields:
     //   - id: string (required, == stageId, 1..128 chars)
     //   - name: string (required, 1..120 chars)
+    //   - domain: string (optional, 'BD' | 'PRODUCT' | 'OPS')
     //   - displayOrder: number (required, 0..1000)
     //   - isActive: bool (required)
     //   - defaultWinProbability: number (required, 0..100)
@@ -50,9 +69,12 @@ service cloud.firestore {
     // Fields:
     //   - id: string (required, == typeId, 1..128 chars)
     //   - name: string (required, 1..120 chars)
+    //   - domain: string (optional, 'BD' | 'PRODUCT' | 'OPS')
     //   - icon: string (required, 1..64 chars)
     //   - color: string (required, 1..64 chars)
     //   - unitCost: number (optional, >= 0 && <= 100000000)
+    //   - supportsTravel: bool (optional)
+    //   - sortOrder: number (optional, >= 0 && <= 10000)
     //
     // Collection: budgetItems
     // Document ID: {itemId}
@@ -94,7 +116,11 @@ service cloud.firestore {
     // Document ID: {oppId}
     // Fields:
     //   - id: string (required, == oppId, 1..128 chars)
-    //   - companyId: string (required, 1..128 chars)
+    //   - domain: string (optional, 'BD' | 'PRODUCT' | 'OPS')
+    //   - companyId: string (required, 0..128 chars; '' allowed for non-BD projects/events)
+    //   - contactId: string (optional, 0..128 chars)
+    //   - contactName: string (optional, 0..120 chars)
+    //   - description: string (optional, 0..4000 chars)
     //   - userId: string (required, 1..128 chars) - owner user ID
     //   - stageId: string (required, 1..128 chars)
     //   - title: string (required, 1..200 chars)
@@ -110,6 +136,20 @@ service cloud.firestore {
     //   - createdAt: string (optional, 0..64 chars, immutable once set)
     //   - closedAt: string (optional, 0..64 chars)
     //   - tags: list (optional, <= 30 items)
+    //   - collaboratorUserIds: list (optional, <= 20 string IDs, 1..128 chars)
+    //   - collaboratorShowCommercial: bool (optional)
+    //
+    // Collection: opportunityTitleIndex
+    // Document ID: {titleHash} (64-char hash of exact normalized title)
+    // Purpose: Zero-enumeration exact-title lookup index for cross-org ad-hoc travel support.
+    //          Contains no amount, unitPrice, contacts, or description.
+    // Fields:
+    //   - titleHash: string (required, == titleHash, exact length 64)
+    //   - opportunityId: string (required, 1..128 chars)
+    //   - title: string (required, 1..200 chars)
+    //   - domain: string (required, 'BD' | 'PRODUCT' | 'OPS')
+    //   - companyId: string (required, 0..128 chars)
+    //   - ownerUserId: string (required, 1..128 chars) - owner user ID
     //
     // Collection: activities
     // Document ID: {actId}
@@ -122,6 +162,103 @@ service cloud.firestore {
     //   - dueDate: string (required, 1..64 chars)
     //   - isCompleted: bool (required)
     //   - tags: list (optional, <= 30 items)
+    //
+    // Collection: periodicReports
+    // Document ID: {reportId}
+    // Fields:
+    //   - id: string (required, == reportId, 1..128 chars)
+    //   - userId: string (required, 1..128 chars) - owner user ID
+    //   - periodType: string (required, 'week' | 'month' | 'custom')
+    //   - periodLabel: string (required, 1..120 chars)
+    //   - startDate: string (required, 1..32 chars)
+    //   - endDate: string (required, 1..32 chars)
+    //   - title: string (required, 1..200 chars)
+    //   - highlights: string (required, 0..10000 chars)
+    //   - keyDealsAndRisks: string (required, 0..10000 chars)
+    //   - nextSteps: string (required, 0..10000 chars)
+    //   - createdAt: string (required, 1..64 chars, immutable once set)
+    //   - updatedAt: string (required, 1..64 chars)
+    //
+    // Collection: travelOptions
+    // Document ID: {optId}
+    // Fields:
+    //   - id: string (required, == optId, 1..128 chars)
+    //   - group: string (required, 'tripCategory' | 'advanceCurrency' | 'location' | 'expenseCategory')
+    //   - code: string (required, 0..64 chars)
+    //   - label: string (required, 1..120 chars)
+    //   - sortOrder: number (required, 0..10000)
+    //   - isActive: bool (required)
+    //
+    // Collection: travelRequests
+    // Document ID: {tripId}
+    // Fields:
+    //   - id: string (required, == tripId, 1..128 chars)
+    //   - tripNo: string (required, 1..64 chars, immutable for applicant)
+    //   - domain: string (optional, 'BD' | 'PRODUCT' | 'OPS')
+    //   - targetType: string (required, 'CASE' | 'PROJECT')
+    //   - opportunityId: string (required, 0..128 chars)
+    //   - opportunityTitle: string (optional, 0..200 chars)
+    //   - isCrossOrgSupport: bool (optional)
+    //   - activityId: string (optional, 0..128 chars)
+    //   - companyId: string (required, 0..128 chars; '' allowed for non-BD)
+    //   - userId: string (required, 1..128 chars) - applicant user ID
+    //   - orgId: string | null (required key, 1..128 chars if string)
+    //   - approverUserId: string (optional, 0..128 chars)
+    //   - approverUserIds: list (optional, <= 10 string IDs, 1..128 chars)
+    //   - approvedByUserIds: list (optional, <= 10 string IDs, 1..128 chars)
+    //   - approvalComment: string (optional, 0..2000 chars)
+    //   - approvedAt: string (optional, 0..64 chars)
+    //   - approvalHistory: list (optional, <= 100 TravelApprovalEntry items)
+    //   - employeeId: string (required, 0..64 chars)
+    //   - deputyEmployeeId: string (required, 0..64 chars)
+    //   - tripCategoryId: string (required, 0..128 chars)
+    //   - reason: string (required, 0..2000 chars)
+    //   - startDate: string (required, 0..32 chars)
+    //   - startTime: string (required, 0..16 chars)
+    //   - endDate: string (required, 0..32 chars)
+    //   - endTime: string (required, 0..16 chars)
+    //   - advanceCurrencyId: string (required, 0..128 chars)
+    //   - advanceAmount: number (optional, >= 0 && <= 1000000000)
+    //   - budgetSerialNo: string (required, 0..128 chars)
+    //   - itinerary: string (required, 0..4000 chars)
+    //   - departureLocationId: string (required, 0..128 chars)
+    //   - departureLocationCustom: string (optional, 0..120 chars)
+    //   - destinationLocationId: string (required, 0..128 chars)
+    //   - destinationLocationCustom: string (optional, 0..120 chars)
+    //   - attachments: list (required, <= 30 TravelAttachmentLink items; optional storagePath, contentType, sizeBytes, sourceType)
+    //   - remark: string (required, 0..2000 chars)
+    //   - status: string (required, 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'ACTIVE' | 'REVISED' | 'VOIDED')
+    //   - revisionNo: int (required, 1..1000)
+    //   - revisions: list (required, <= 100 TravelRevisionEntry items)
+    //   - voidReason: string (optional, 0..2000 chars)
+    //   - createdAt: string (required, 1..64 chars, immutable once set)
+    //   - updatedAt: string (required, 1..64 chars)
+    //
+    // Collection: expenseClaims
+    // Document ID: {claimId}
+    // Fields:
+    //   - id: string (required, == claimId, 1..128 chars)
+    //   - travelRequestId: string (required, 1..128 chars)
+    //   - tripNo: string (required, 1..64 chars)
+    //   - opportunityId: string (required, 0..128 chars)
+    //   - activityId: string (optional, 0..128 chars)
+    //   - companyId: string (required, 0..128 chars; '' allowed for non-BD)
+    //   - userId: string (required, 1..128 chars) - owner user ID
+    //   - orgId: string | null (required key, 1..128 chars if string)
+    //   - employeeId: string (required, 0..64 chars)
+    //   - tripStartDateTime: string (required, 0..64 chars)
+    //   - tripEndDateTime: string (required, 0..64 chars)
+    //   - tripReason: string (required, 0..2000 chars)
+    //   - budgetSerialNo: string (required, 0..128 chars)
+    //   - baseCurrency: string (optional, 1..16 chars)
+    //   - exchangeRates: list (optional, <= 20 ExpenseExchangeRate items)
+    //   - items: list (required, <= 100 ExpenseLineItem items; optional exchangeRate, twdAmount)
+    //   - totalsByCurrency: map (required, <= 20 entries)
+    //   - totalTwdAmount: number | null (optional, >= 0 && <= 1000000000)
+    //   - status: string (required, 'DRAFT' | 'SUBMITTED' | 'REIMBURSED')
+    //   - remark: string (required, 0..2000 chars)
+    //   - createdAt: string (required, 1..64 chars, immutable once set)
+    //   - updatedAt: string (required, 1..64 chars)
     //
     // ===============================================================
 
@@ -216,6 +353,49 @@ service cloud.firestore {
       return role in ['ADMIN', 'BU_HEAD', 'AM'];
     }
 
+    function isValidDomain(domain) {
+      return domain in ['BD', 'PRODUCT', 'OPS'];
+    }
+
+    function isValidOptionalDomain(data) {
+      return !('domain' in data) || isValidDomain(data.domain);
+    }
+
+    function isValidDomainList(domains) {
+      return domains is list
+        && domains.size() >= 1
+        && domains.size() <= 3
+        && isValidDomain(domains[0])
+        && (domains.size() < 2 || isValidDomain(domains[1]))
+        && (domains.size() < 3 || isValidDomain(domains[2]));
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data)
+        || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalIdList(data, field, maxSize) {
+      return !(field in data)
+        || (
+          data[field] is list
+          && data[field].size() <= maxSize
+          && (data[field].size() == 0 || (
+            isValidString(data[field][0], 1, 128)
+            && isValidString(data[field][data[field].size() - 1], 1, 128)
+          ))
+        );
+    }
+
+    function isFieldUnchangedOrBothAbsent(newData, oldData, field) {
+      return (!(field in oldData) && !(field in newData))
+        || ((field in oldData) && (field in newData) && newData[field] == oldData[field]);
+    }
+
     // ===============================================================
     // Domain Validators (Used in BOTH create and update)
     // ===============================================================
@@ -236,6 +416,8 @@ service cloud.firestore {
       return hasRequiredFields(data, ['id', 'name', 'email', 'role', 'orgId'])
         && hasOnlyAllowedFields(data, [
           'id', 'name', 'email', 'role', 'orgId',
+          'secondaryOrgIds', 'defaultApproverIds',
+          'customRoleId', 'jobTitle', 'employeeId',
           'authUid', 'photoURL', 'lastLoginAt'
         ])
         && isValidString(data.id, 1, 128)
@@ -244,9 +426,36 @@ service cloud.firestore {
         && isValidEmail(data.email)
         && isValidRole(data.role)
         && isValidNullableString(data.orgId, 1, 128)
+        && isValidOptionalIdList(data, 'secondaryOrgIds', 20)
+        && isValidOptionalIdList(data, 'defaultApproverIds', 10)
+        && isValidOptionalString(data, 'customRoleId', 1, 128)
+        && isValidOptionalString(data, 'jobTitle', 0, 120)
+        && isValidOptionalString(data, 'employeeId', 0, 64)
         && isValidOptionalString(data, 'authUid', 1, 128)
         && (!('photoURL' in data) || data.photoURL == null || isValidUrl(data.photoURL))
         && isValidOptionalString(data, 'lastLoginAt', 1, 64);
+    }
+
+    function isValidRoleConfig(data, roleId) {
+      return hasRequiredFields(data, [
+          'id', 'name', 'code', 'permissionLevel',
+          'allowedDomains', 'canApproveTravel', 'color'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id', 'name', 'code', 'permissionLevel',
+          'allowedDomains', 'canApproveTravel', 'color',
+          'description', 'isSystem'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == roleId
+        && isValidString(data.name, 1, 120)
+        && isValidString(data.code, 1, 32)
+        && isValidRole(data.permissionLevel)
+        && isValidDomainList(data.allowedDomains)
+        && data.canApproveTravel is bool
+        && data.color in ['rose', 'amber', 'sky', 'emerald', 'purple', 'slate']
+        && isValidOptionalString(data, 'description', 0, 500)
+        && isValidOptionalBool(data, 'isSystem');
     }
 
     function isValidOrganization(data, orgId) {
@@ -264,11 +473,12 @@ service cloud.firestore {
           'id', 'name', 'displayOrder', 'isActive', 'defaultWinProbability', 'outcome'
         ])
         && hasOnlyAllowedFields(data, [
-          'id', 'name', 'displayOrder', 'isActive', 'defaultWinProbability', 'outcome'
+          'id', 'name', 'domain', 'displayOrder', 'isActive', 'defaultWinProbability', 'outcome'
         ])
         && isValidString(data.id, 1, 128)
         && data.id == stageId
         && isValidString(data.name, 1, 120)
+        && isValidOptionalDomain(data)
         && data.displayOrder is number
         && data.displayOrder >= 0
         && data.displayOrder <= 1000
@@ -281,15 +491,18 @@ service cloud.firestore {
 
     function isValidActivityType(data, typeId) {
       return hasRequiredFields(data, ['id', 'name', 'icon', 'color'])
-        && hasOnlyAllowedFields(data, ['id', 'name', 'icon', 'color', 'unitCost'])
+        && hasOnlyAllowedFields(data, [
+          'id', 'name', 'domain', 'icon', 'color', 'unitCost', 'supportsTravel', 'sortOrder'
+        ])
         && isValidString(data.id, 1, 128)
         && data.id == typeId
         && isValidString(data.name, 1, 120)
+        && isValidOptionalDomain(data)
         && isValidString(data.icon, 1, 64)
         && isValidString(data.color, 1, 64)
-        && (!('unitCost' in data) || (
-          data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 100000000
-        ));
+        && isValidOptionalNumber(data, 'unitCost', 0, 100000000)
+        && isValidOptionalBool(data, 'supportsTravel')
+        && isValidOptionalNumber(data, 'sortOrder', 0, 10000);
     }
 
     function isValidBudgetItem(data, itemId) {
@@ -362,15 +575,21 @@ service cloud.firestore {
           'schedules', 'budgets'
         ])
         && hasOnlyAllowedFields(data, [
-          'id', 'companyId', 'userId', 'stageId', 'title',
+          'id', 'domain', 'companyId', 'contactId', 'contactName', 'description',
+          'userId', 'stageId', 'title',
           'amount', 'winProbability', 'expectedCloseDate',
           'createdAt', 'closedAt',
           'productLineId', 'monthlyQuantity', 'unitPrice', 'orgId',
-          'schedules', 'budgets', 'tags'
+          'schedules', 'budgets', 'tags',
+          'collaboratorUserIds', 'collaboratorShowCommercial'
         ])
         && isValidString(data.id, 1, 128)
         && data.id == oppId
-        && isValidString(data.companyId, 1, 128)
+        && isValidOptionalDomain(data)
+        && isValidString(data.companyId, 0, 128)
+        && isValidOptionalString(data, 'contactId', 0, 128)
+        && isValidOptionalString(data, 'contactName', 0, 120)
+        && isValidOptionalString(data, 'description', 0, 4000)
         && isValidString(data.userId, 1, 128)
         && isValidString(data.stageId, 1, 128)
         && isValidString(data.title, 1, 200)
@@ -394,7 +613,33 @@ service cloud.firestore {
                 && data.budgets[0].amount <= 1000000000000))
         && isValidOptionalString(data, 'createdAt', 0, 64)
         && isValidOptionalString(data, 'closedAt', 0, 64)
-        && isValidEntityTagsOptional(data);
+        && isValidEntityTagsOptional(data)
+        && isValidOptionalIdList(data, 'collaboratorUserIds', 20)
+        && isValidOptionalBool(data, 'collaboratorShowCommercial');
+    }
+
+    function isValidOpportunityTitleIndex(data, titleHash) {
+      return hasRequiredFields(data, [
+          'titleHash', 'opportunityId', 'title', 'domain', 'companyId', 'ownerUserId'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'titleHash', 'opportunityId', 'title', 'domain', 'companyId', 'ownerUserId'
+        ])
+        && data.titleHash is string
+        && data.titleHash == titleHash
+        && data.titleHash.size() == 64
+        && data.opportunityId is string
+        && data.opportunityId.size() >= 1
+        && data.opportunityId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && isValidDomain(data.domain)
+        && data.companyId is string
+        && data.companyId.size() <= 128
+        && data.ownerUserId is string
+        && data.ownerUserId.size() >= 1
+        && data.ownerUserId.size() <= 128;
     }
 
     function isValidActivity(data, actId) {
@@ -415,6 +660,352 @@ service cloud.firestore {
         && isValidEntityTagsOptional(data);
     }
 
+    function isValidPeriodicReport(data, reportId) {
+      return hasRequiredFields(data, [
+          'id', 'userId', 'periodType', 'periodLabel', 'startDate', 'endDate',
+          'title', 'highlights', 'keyDealsAndRisks', 'nextSteps',
+          'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id', 'userId', 'periodType', 'periodLabel', 'startDate', 'endDate',
+          'title', 'highlights', 'keyDealsAndRisks', 'nextSteps',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == reportId
+        && isValidString(data.userId, 1, 128)
+        && data.periodType in ['week', 'month', 'custom']
+        && isValidString(data.periodLabel, 1, 120)
+        && isValidString(data.startDate, 1, 32)
+        && isValidString(data.endDate, 1, 32)
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.highlights, 0, 10000)
+        && isValidString(data.keyDealsAndRisks, 0, 10000)
+        && isValidString(data.nextSteps, 0, 10000)
+        && isValidString(data.createdAt, 1, 64)
+        && isValidString(data.updatedAt, 1, 64);
+    }
+
+    function isValidTravelOption(data, optId) {
+      return hasRequiredFields(data, ['id', 'group', 'code', 'label', 'sortOrder', 'isActive'])
+        && hasOnlyAllowedFields(data, ['id', 'group', 'code', 'label', 'sortOrder', 'isActive'])
+        && isValidString(data.id, 1, 128)
+        && data.id == optId
+        && data.group in ['tripCategory', 'advanceCurrency', 'location', 'expenseCategory']
+        && isValidString(data.code, 0, 64)
+        && isValidString(data.label, 1, 120)
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.isActive is bool;
+    }
+
+    function isValidTravelAttachmentItem(item) {
+      return item is map
+        && hasRequiredFields(item, ['id', 'name', 'url', 'createdAt'])
+        && hasOnlyAllowedFields(item, [
+          'id', 'name', 'url', 'createdAt',
+          'storagePath', 'contentType', 'sizeBytes', 'sourceType'
+        ])
+        && isValidString(item.id, 1, 128)
+        && isValidString(item.name, 1, 200)
+        && isValidUrl(item.url)
+        && isValidString(item.createdAt, 1, 64)
+        && isValidOptionalString(item, 'storagePath', 0, 500)
+        && isValidOptionalString(item, 'contentType', 0, 120)
+        && (!('sizeBytes' in item) || (item.sizeBytes is number && item.sizeBytes >= 0 && item.sizeBytes <= 10485760))
+        && (!('sourceType' in item) || item.sourceType in ['UPLOAD', 'LINK']);
+    }
+
+    function isValidTravelApprovalEntry(item) {
+      return item is map
+        && hasRequiredFields(item, ['action', 'actorUserId', 'actorName', 'comment', 'actedAt'])
+        && hasOnlyAllowedFields(item, ['action', 'actorUserId', 'actorName', 'comment', 'actedAt'])
+        && item.action in ['SUBMIT', 'APPROVE', 'REJECT', 'RESUBMIT']
+        && isValidString(item.actorUserId, 1, 128)
+        && isValidString(item.actorName, 1, 120)
+        && isValidString(item.comment, 0, 2000)
+        && isValidString(item.actedAt, 1, 64);
+    }
+
+    function isValidTravelRevisionEntry(item) {
+      return item is map
+        && hasRequiredFields(item, [
+          'version', 'action', 'reason', 'changedAt',
+          'changedByUserId', 'changedByName', 'snapshotSummary'
+        ])
+        && hasOnlyAllowedFields(item, [
+          'version', 'action', 'reason', 'changedAt',
+          'changedByUserId', 'changedByName', 'snapshotSummary'
+        ])
+        && item.version is int && item.version >= 1 && item.version <= 1000
+        && item.action in ['REVISE', 'VOID']
+        && isValidString(item.reason, 0, 2000)
+        && isValidString(item.changedAt, 1, 64)
+        && isValidString(item.changedByUserId, 1, 128)
+        && isValidString(item.changedByName, 1, 120)
+        && isValidString(item.snapshotSummary, 0, 1000);
+    }
+
+    function isValidTravelRequest(data, tripId) {
+      return hasRequiredFields(data, [
+          'id', 'tripNo', 'targetType', 'opportunityId', 'companyId',
+          'userId', 'orgId', 'employeeId', 'deputyEmployeeId', 'tripCategoryId',
+          'reason', 'startDate', 'startTime', 'endDate', 'endTime',
+          'advanceCurrencyId', 'budgetSerialNo', 'itinerary',
+          'departureLocationId', 'destinationLocationId', 'attachments', 'remark',
+          'status', 'revisionNo', 'revisions', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id', 'tripNo', 'domain', 'targetType', 'opportunityId',
+          'opportunityTitle', 'isCrossOrgSupport', 'activityId',
+          'companyId', 'userId', 'orgId',
+          'approverUserId', 'approverUserIds', 'approvedByUserIds',
+          'approvalComment', 'approvedAt', 'approvalHistory',
+          'employeeId', 'deputyEmployeeId', 'tripCategoryId',
+          'reason', 'startDate', 'startTime', 'endDate', 'endTime',
+          'advanceCurrencyId', 'advanceAmount', 'budgetSerialNo', 'itinerary',
+          'departureLocationId', 'departureLocationCustom',
+          'destinationLocationId', 'destinationLocationCustom',
+          'attachments', 'remark',
+          'status', 'revisionNo', 'revisions', 'voidReason',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == tripId
+        && isValidString(data.tripNo, 1, 64)
+        && isValidOptionalDomain(data)
+        && data.targetType in ['CASE', 'PROJECT']
+        && isValidString(data.opportunityId, 0, 128)
+        && isValidOptionalString(data, 'opportunityTitle', 0, 200)
+        && isValidOptionalBool(data, 'isCrossOrgSupport')
+        && isValidOptionalString(data, 'activityId', 0, 128)
+        && isValidString(data.companyId, 0, 128)
+        && isValidString(data.userId, 1, 128)
+        && isValidNullableString(data.orgId, 1, 128)
+        && isValidOptionalString(data, 'approverUserId', 0, 128)
+        && isValidOptionalIdList(data, 'approverUserIds', 10)
+        && isValidOptionalIdList(data, 'approvedByUserIds', 10)
+        && isValidOptionalString(data, 'approvalComment', 0, 2000)
+        && isValidOptionalString(data, 'approvedAt', 0, 64)
+        && (!('approvalHistory' in data) || (
+          data.approvalHistory is list
+          && data.approvalHistory.size() <= 100
+          && (data.approvalHistory.size() == 0 || (
+            isValidTravelApprovalEntry(data.approvalHistory[0])
+            && isValidTravelApprovalEntry(data.approvalHistory[data.approvalHistory.size() - 1])
+          ))
+        ))
+        && isValidString(data.employeeId, 0, 64)
+        && isValidString(data.deputyEmployeeId, 0, 64)
+        && isValidString(data.tripCategoryId, 0, 128)
+        && isValidString(data.reason, 0, 2000)
+        && isValidString(data.startDate, 0, 32)
+        && isValidString(data.startTime, 0, 16)
+        && isValidString(data.endDate, 0, 32)
+        && isValidString(data.endTime, 0, 16)
+        && isValidString(data.advanceCurrencyId, 0, 128)
+        && isValidOptionalNumber(data, 'advanceAmount', 0, 1000000000)
+        && isValidString(data.budgetSerialNo, 0, 128)
+        && isValidString(data.itinerary, 0, 4000)
+        && isValidString(data.departureLocationId, 0, 128)
+        && isValidOptionalString(data, 'departureLocationCustom', 0, 120)
+        && isValidString(data.destinationLocationId, 0, 128)
+        && isValidOptionalString(data, 'destinationLocationCustom', 0, 120)
+        && data.attachments is list
+        && data.attachments.size() <= 30
+        && (data.attachments.size() == 0 || (
+          isValidTravelAttachmentItem(data.attachments[0])
+          && isValidTravelAttachmentItem(data.attachments[data.attachments.size() - 1])
+        ))
+        && isValidString(data.remark, 0, 2000)
+        && data.status in [
+          'DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED',
+          'ACTIVE', 'REVISED', 'VOIDED'
+        ]
+        && data.revisionNo is int && data.revisionNo >= 1 && data.revisionNo <= 1000
+        && data.revisions is list
+        && data.revisions.size() <= 100
+        && (data.revisions.size() == 0 || (
+          isValidTravelRevisionEntry(data.revisions[0])
+          && isValidTravelRevisionEntry(data.revisions[data.revisions.size() - 1])
+        ))
+        && isValidOptionalString(data, 'voidReason', 0, 2000)
+        && isValidString(data.createdAt, 1, 64)
+        && isValidString(data.updatedAt, 1, 64);
+    }
+
+    function isValidApplicantHistoryCreate(data) {
+      return !('approvalHistory' in data)
+        || data.approvalHistory.size() == 0
+        || (
+          data.approvalHistory[0].action in ['SUBMIT', 'RESUBMIT']
+          && data.approvalHistory[0].actorUserId == getAppUserId()
+          && data.approvalHistory[data.approvalHistory.size() - 1].action in ['SUBMIT', 'RESUBMIT']
+          && data.approvalHistory[data.approvalHistory.size() - 1].actorUserId == getAppUserId()
+        );
+    }
+
+    function isValidApplicantHistoryUpdate(newData, oldData) {
+      let oldLen = ('approvalHistory' in oldData && oldData.approvalHistory is list)
+        ? oldData.approvalHistory.size()
+        : 0;
+      let newHist = ('approvalHistory' in newData && newData.approvalHistory is list)
+        ? newData.approvalHistory
+        : [];
+      return (oldLen == 0 && newHist.size() == 0)
+        || !newData.diff(oldData).affectedKeys().hasAny(['approvalHistory'])
+        || (
+          newHist.size() > oldLen
+          && newHist[newHist.size() - 1].action in ['SUBMIT', 'RESUBMIT']
+          && newHist[newHist.size() - 1].actorUserId == getAppUserId()
+        );
+    }
+
+    function isValidApproverHistoryUpdate(newData, oldData) {
+      let oldLen = ('approvalHistory' in oldData && oldData.approvalHistory is list)
+        ? oldData.approvalHistory.size()
+        : 0;
+      let newHist = ('approvalHistory' in newData && newData.approvalHistory is list)
+        ? newData.approvalHistory
+        : [];
+      return !newData.diff(oldData).affectedKeys().hasAny(['approvalHistory'])
+        || (
+          newHist.size() > oldLen
+          && newHist[newHist.size() - 1].action in ['APPROVE', 'REJECT']
+          && newHist[newHist.size() - 1].actorUserId == getAppUserId()
+        );
+    }
+
+    function isValidApproverApprovedByUpdate(newData, oldData) {
+      let oldApproved = ('approvedByUserIds' in oldData && oldData.approvedByUserIds is list)
+        ? oldData.approvedByUserIds
+        : [];
+      let newApproved = ('approvedByUserIds' in newData && newData.approvedByUserIds is list)
+        ? newData.approvedByUserIds
+        : [];
+      let hasMultiApprovers = ('approverUserIds' in oldData)
+        && oldData.approverUserIds is list
+        && oldData.approverUserIds.size() > 0;
+      return (
+        newData.status == 'REJECTED'
+        && newApproved.size() == 0
+      ) || (
+        newData.status == 'PENDING_APPROVAL'
+        && isFieldUnchangedOrBothAbsent(newData, oldData, 'approvedAt')
+        && ('approvedByUserIds' in newData)
+        && (getAppUserId() in newApproved)
+        && newApproved.toSet().hasAll(oldApproved.toSet())
+        && newApproved.toSet().difference(oldApproved.toSet()).hasOnly([getAppUserId()])
+      ) || (
+        newData.status == 'APPROVED'
+        && (
+          !hasMultiApprovers
+          || (
+            ('approvedByUserIds' in newData)
+            && (getAppUserId() in newApproved)
+            && newApproved.toSet().hasAll(oldApproved.toSet())
+            && newApproved.toSet().difference(oldApproved.toSet()).hasOnly([getAppUserId()])
+            && newApproved.toSet().hasAll(oldData.approverUserIds.toSet())
+          )
+        )
+        && (
+          !newData.diff(oldData).affectedKeys().hasAny(['approvedByUserIds'])
+          || (
+            ('approvedByUserIds' in newData)
+            && (getAppUserId() in newApproved)
+            && newApproved.toSet().hasAll(oldApproved.toSet())
+            && newApproved.toSet().difference(oldApproved.toSet()).hasOnly([getAppUserId()])
+          )
+        )
+      );
+    }
+
+    function isValidExpenseExchangeRate(entry) {
+      return entry is map
+        && hasRequiredFields(entry, [
+          'id', 'currency', 'rateToTwd', 'source', 'rateDate', 'note'
+        ])
+        && hasOnlyAllowedFields(entry, [
+          'id', 'currency', 'rateToTwd', 'source', 'rateDate', 'note'
+        ])
+        && isValidString(entry.id, 1, 128)
+        && isValidString(entry.currency, 1, 16)
+        && entry.rateToTwd is number && entry.rateToTwd > 0 && entry.rateToTwd <= 1000000
+        && entry.source in ['BOT_SPOT_SELL', 'EXCHANGE_SLIP', 'MANUAL']
+        && isValidString(entry.rateDate, 0, 32)
+        && isValidString(entry.note, 0, 500);
+    }
+
+    function isValidExpenseLineItem(item) {
+      return item is map
+        && hasRequiredFields(item, [
+          'id', 'categoryId', 'categoryLabel', 'amount', 'currency', 'description'
+        ])
+        && hasOnlyAllowedFields(item, [
+          'id', 'categoryId', 'categoryLabel', 'amount', 'currency', 'description',
+          'exchangeRate', 'twdAmount'
+        ])
+        && isValidString(item.id, 1, 128)
+        && isValidString(item.categoryId, 0, 128)
+        && isValidString(item.categoryLabel, 1, 120)
+        && item.amount is number && item.amount >= 0 && item.amount <= 1000000000
+        && isValidString(item.currency, 1, 16)
+        && isValidString(item.description, 0, 1000)
+        && (!('exchangeRate' in item) || item.exchangeRate == null || (item.exchangeRate is number && item.exchangeRate > 0 && item.exchangeRate <= 1000000))
+        && (!('twdAmount' in item) || item.twdAmount == null || (item.twdAmount is number && item.twdAmount >= 0 && item.twdAmount <= 1000000000));
+    }
+
+    function isValidExpenseClaim(data, claimId) {
+      return hasRequiredFields(data, [
+          'id', 'travelRequestId', 'tripNo', 'opportunityId', 'companyId',
+          'userId', 'orgId', 'employeeId',
+          'tripStartDateTime', 'tripEndDateTime', 'tripReason', 'budgetSerialNo',
+          'items', 'totalsByCurrency', 'status', 'remark', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id', 'travelRequestId', 'tripNo', 'opportunityId', 'activityId',
+          'companyId', 'userId', 'orgId', 'employeeId',
+          'tripStartDateTime', 'tripEndDateTime', 'tripReason', 'budgetSerialNo',
+          'baseCurrency', 'exchangeRates', 'items', 'totalsByCurrency', 'totalTwdAmount',
+          'status', 'remark', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.id, 1, 128)
+        && data.id == claimId
+        && isValidString(data.travelRequestId, 1, 128)
+        && isValidString(data.tripNo, 1, 64)
+        && isValidString(data.opportunityId, 0, 128)
+        && isValidOptionalString(data, 'activityId', 0, 128)
+        && isValidString(data.companyId, 0, 128)
+        && isValidString(data.userId, 1, 128)
+        && isValidNullableString(data.orgId, 1, 128)
+        && isValidString(data.employeeId, 0, 64)
+        && isValidString(data.tripStartDateTime, 0, 64)
+        && isValidString(data.tripEndDateTime, 0, 64)
+        && isValidString(data.tripReason, 0, 2000)
+        && isValidString(data.budgetSerialNo, 0, 128)
+        && isValidOptionalString(data, 'baseCurrency', 1, 16)
+        && (!('exchangeRates' in data) || (
+          data.exchangeRates is list
+          && data.exchangeRates.size() <= 20
+          && (data.exchangeRates.size() == 0 || (
+            isValidExpenseExchangeRate(data.exchangeRates[0])
+            && isValidExpenseExchangeRate(data.exchangeRates[data.exchangeRates.size() - 1])
+          ))
+        ))
+        && data.items is list
+        && data.items.size() <= 100
+        && (data.items.size() == 0 || (
+          isValidExpenseLineItem(data.items[0])
+          && isValidExpenseLineItem(data.items[data.items.size() - 1])
+        ))
+        && data.totalsByCurrency is map
+        && data.totalsByCurrency.size() <= 20
+        && (!('totalTwdAmount' in data) || data.totalTwdAmount == null || (data.totalTwdAmount is number && data.totalTwdAmount >= 0 && data.totalTwdAmount <= 1000000000))
+        && data.status in ['DRAFT', 'SUBMITTED', 'REIMBURSED']
+        && isValidString(data.remark, 0, 2000)
+        && isValidString(data.createdAt, 1, 64)
+        && isValidString(data.updatedAt, 1, 64);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -428,7 +1019,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Users: allowlisted users can read directory; ADMIN manages users;
+    // Users: allowlisted users can read directory; ADMIN manages users (including cross-dept orgs & default approvers);
     // users can only self-update login metadata fields
     match /users/{userId} {
       allow read: if isAllowlisted();
@@ -448,6 +1039,13 @@ service cloud.firestore {
     }
 
     // System Configuration Collections: allowlisted read, ADMIN write
+    match /roleConfigs/{roleId} {
+      allow read: if isAllowlisted();
+      allow create: if isAdmin() && isValidRoleConfig(request.resource.data, roleId);
+      allow update: if isAdmin() && isValidRoleConfig(request.resource.data, roleId);
+      allow delete: if isAdmin();
+    }
+
     match /organizations/{orgId} {
       allow read: if isAllowlisted();
       allow create: if isAdmin() && isValidOrganization(request.resource.data, orgId);
@@ -508,10 +1106,16 @@ service cloud.firestore {
       allow delete: if isAdminOrBuHead();
     }
 
-    // Opportunities: ADMIN/BU_HEAD full access; AM scoped strictly to own userId
+    // Opportunities: ADMIN/BU_HEAD full access; owner full access; collaborators read-only
     match /opportunities/{oppId} {
       allow read: if isAdminOrBuHead()
-        || (isAllowlisted() && resource.data.userId == getAppUserId());
+        || (isAllowlisted() && resource.data.userId == getAppUserId())
+        || (
+          isAllowlisted()
+          && 'collaboratorUserIds' in resource.data
+          && resource.data.collaboratorUserIds is list
+          && getAppUserId() in resource.data.collaboratorUserIds
+        );
       allow create: if isAllowlisted()
         && isValidOpportunity(request.resource.data, oppId)
         && (isAdminOrBuHead() || request.resource.data.userId == getAppUserId());
@@ -526,6 +1130,24 @@ service cloud.firestore {
         || (isAllowlisted() && resource.data.userId == getAppUserId());
     }
 
+    // Opportunity Title Index: zero-enumeration exact-title lookup index for cross-org ad-hoc travel support.
+    // Contains no amount, unitPrice, contacts, or description.
+    match /opportunityTitleIndex/{titleHash} {
+      allow get: if isAllowlisted();
+      allow list: if false;
+      allow create: if isAllowlisted()
+        && isValidOpportunityTitleIndex(request.resource.data, titleHash)
+        && (isAdminOrBuHead() || request.resource.data.ownerUserId == getAppUserId());
+      allow update: if isAllowlisted()
+        && isValidOpportunityTitleIndex(request.resource.data, titleHash)
+        && (
+          isAdminOrBuHead()
+          || (resource.data.ownerUserId == getAppUserId() && request.resource.data.ownerUserId == getAppUserId())
+        );
+      allow delete: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.ownerUserId == getAppUserId());
+    }
+
     // Activities: ADMIN/BU_HEAD full access; AM scoped strictly to own userId
     match /activities/{actId} {
       allow read: if isAdminOrBuHead()
@@ -535,6 +1157,139 @@ service cloud.firestore {
         && (isAdminOrBuHead() || request.resource.data.userId == getAppUserId());
       allow update: if isAllowlisted()
         && isValidActivity(request.resource.data, actId)
+        && (
+          isAdminOrBuHead()
+          || (resource.data.userId == getAppUserId() && request.resource.data.userId == getAppUserId())
+        );
+      allow delete: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.userId == getAppUserId());
+    }
+
+    // Periodic Reports (Week / Month / Custom): ADMIN/BU_HEAD full access; owner scoped to own userId
+    match /periodicReports/{reportId} {
+      allow read: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.userId == getAppUserId());
+      allow create: if isAllowlisted()
+        && isValidPeriodicReport(request.resource.data, reportId)
+        && (isAdminOrBuHead() || request.resource.data.userId == getAppUserId());
+      allow update: if isAllowlisted()
+        && isValidPeriodicReport(request.resource.data, reportId)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        && (
+          isAdminOrBuHead()
+          || (resource.data.userId == getAppUserId() && request.resource.data.userId == getAppUserId())
+        );
+      allow delete: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.userId == getAppUserId());
+    }
+
+    // Travel Dropdown Options: allowlisted read, ADMIN write
+    match /travelOptions/{optId} {
+      allow read: if isAllowlisted();
+      allow create: if isAdmin() && isValidTravelOption(request.resource.data, optId);
+      allow update: if isAdmin() && isValidTravelOption(request.resource.data, optId);
+      allow delete: if isAdmin();
+    }
+
+    // Travel Requests:
+    //   - Read: ADMIN/BU_HEAD, applicant, or designated approver(s)
+    //   - Create: ADMIN/BU_HEAD, or applicant (DRAFT/PENDING_APPROVAL only, no self-approval or forged approvals)
+    //   - Update: ADMIN/BU_HEAD, applicant (edit/resubmit without self-approving or forging approvals, or void),
+    //             or designated approver (parallel confirm/approve/reject pending request only)
+    //   - Delete: ADMIN, or applicant when status == 'DRAFT'
+    match /travelRequests/{tripId} {
+      allow read: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.userId == getAppUserId())
+        || (
+          isAllowlisted()
+          && (
+            ('approverUserId' in resource.data && resource.data.approverUserId == getAppUserId())
+            || ('approverUserIds' in resource.data && resource.data.approverUserIds is list && getAppUserId() in resource.data.approverUserIds)
+          )
+        );
+      allow create: if isAllowlisted()
+        && isValidTravelRequest(request.resource.data, tripId)
+        && (
+          isAdminOrBuHead()
+          || (
+            request.resource.data.userId == getAppUserId()
+            && request.resource.data.status in ['DRAFT', 'PENDING_APPROVAL']
+            && !('approvedAt' in request.resource.data)
+            && !('approvalComment' in request.resource.data)
+            && (!('approverUserId' in request.resource.data) || request.resource.data.approverUserId != getAppUserId())
+            && (!('approverUserIds' in request.resource.data) || !(getAppUserId() in request.resource.data.approverUserIds))
+            && (!('approvedByUserIds' in request.resource.data) || request.resource.data.approvedByUserIds.size() == 0)
+            && isValidApplicantHistoryCreate(request.resource.data)
+          )
+        );
+      allow update: if isAllowlisted()
+        && isValidTravelRequest(request.resource.data, tripId)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        && (
+          isAdminOrBuHead()
+          || (
+            // Applicant editing, submitting, resubmitting (cannot self-approve or un-void)
+            resource.data.userId == getAppUserId()
+            && request.resource.data.userId == resource.data.userId
+            && request.resource.data.tripNo == resource.data.tripNo
+            && resource.data.status != 'VOIDED'
+            && (
+              (
+                request.resource.data.status in ['DRAFT', 'PENDING_APPROVAL']
+                && (!('approverUserId' in request.resource.data) || request.resource.data.approverUserId != getAppUserId())
+                && (!('approverUserIds' in request.resource.data) || !(getAppUserId() in request.resource.data.approverUserIds))
+                && (!('approvedByUserIds' in request.resource.data) || request.resource.data.approvedByUserIds.size() == 0)
+                && (!('approvalComment' in request.resource.data)
+                    || ('approvalComment' in resource.data && request.resource.data.approvalComment == resource.data.approvalComment))
+                && (!('approvedAt' in request.resource.data)
+                    || ('approvedAt' in resource.data && request.resource.data.approvedAt == resource.data.approvedAt))
+                && isValidApplicantHistoryUpdate(request.resource.data, resource.data)
+              )
+              || (
+                request.resource.data.status == 'VOIDED'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'voidReason', 'revisionNo', 'revisions', 'updatedAt'
+                ])
+              )
+            )
+          )
+          || (
+            // Designated approver(s) confirming/approving/rejecting a pending request (no self-approval)
+            (
+              (('approverUserId' in resource.data) && resource.data.approverUserId == getAppUserId())
+              || (('approverUserIds' in resource.data) && resource.data.approverUserIds is list && getAppUserId() in resource.data.approverUserIds)
+            )
+            && resource.data.userId != getAppUserId()
+            && resource.data.status == 'PENDING_APPROVAL'
+            && request.resource.data.status in ['PENDING_APPROVAL', 'APPROVED', 'REJECTED']
+            && isFieldUnchangedOrBothAbsent(request.resource.data, resource.data, 'approverUserId')
+            && isFieldUnchangedOrBothAbsent(request.resource.data, resource.data, 'approverUserIds')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'approverUserId', 'approverUserIds', 'approvedByUserIds',
+              'approvalComment', 'approvedAt', 'approvalHistory', 'updatedAt'
+            ])
+            && isValidApproverApprovedByUpdate(request.resource.data, resource.data)
+            && isValidApproverHistoryUpdate(request.resource.data, resource.data)
+          )
+        );
+      allow delete: if isAdmin()
+        || (
+          isAllowlisted()
+          && resource.data.userId == getAppUserId()
+          && resource.data.status == 'DRAFT'
+        );
+    }
+
+    // Expense Claims: ADMIN/BU_HEAD full access; owner scoped strictly to own userId
+    match /expenseClaims/{claimId} {
+      allow read: if isAdminOrBuHead()
+        || (isAllowlisted() && resource.data.userId == getAppUserId());
+      allow create: if isAllowlisted()
+        && isValidExpenseClaim(request.resource.data, claimId)
+        && (isAdminOrBuHead() || request.resource.data.userId == getAppUserId());
+      allow update: if isAllowlisted()
+        && isValidExpenseClaim(request.resource.data, claimId)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && (
           isAdminOrBuHead()
           || (resource.data.userId == getAppUserId() && request.resource.data.userId == getAppUserId())

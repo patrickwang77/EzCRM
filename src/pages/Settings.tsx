@@ -3,9 +3,27 @@ import { useAuth } from '../context/AuthContext';
 import { useLayout } from '../context/LayoutContext';
 import { useFeedback } from '../context/FeedbackContext';
 import { ModalDialog } from '../components/ModalDialog';
+import { ApproverPicker } from '../components/ApproverPicker';
+import { CompanyCombobox } from '../components/CompanyCombobox';
+import { MODULES } from '../config/modules';
+import { DOMAIN_LIST, DOMAIN_META, type ArmDomain } from '../config/domains';
+import { TravelOptionsSettingsPanel } from '../modules/travel/TravelOptionsSettingsPanel';
+import type { TravelOptionGroup } from '../modules/travel/types';
 import { getLocalTodayIso } from '../utils/dateUtils';
-import { db, getDescendantOrgIds, generateId } from '../services/db';
-import type { Stage, StageOutcome, User, Organization, Company, Contact, ActivityTypeConfig, ProductLine, BudgetItemConfig } from '../services/db';
+import { db, getDescendantOrgIds, generateId, canUserApproveTravel, normalizeEmployeeId, sortActivityTypes } from '../services/db';
+import type {
+  Stage,
+  StageOutcome,
+  User,
+  Organization,
+  Company,
+  Contact,
+  ActivityTypeConfig,
+  ProductLine,
+  BudgetItemConfig,
+  RoleConfig,
+  RoleBadgeColor,
+} from '../services/db';
 import { 
   Plus, 
   Trash2, 
@@ -21,7 +39,11 @@ import {
   UserCheck,
   Settings2,
   Tag,
-  Coins
+  Coins,
+  Plane,
+  ArrowUp,
+  ArrowDown,
+  GripVertical
 } from 'lucide-react';
 
 export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'system' }) => {
@@ -29,12 +51,16 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
   const { dataVersion, bumpDataVersion, theme } = useLayout();
   const { notify, confirm } = useFeedback();
   const modalTitleId = useId();
-  const [activeTab, setActiveTab] = useState<'stages' | 'org' | 'users' | 'clients' | 'actTypes' | 'prodLines' | 'budgetItems'>(
+  const [activeTab, setActiveTab] = useState<'stages' | 'org' | 'roles' | 'users' | 'clients' | 'actTypes' | 'prodLines' | 'budgetItems' | 'travelOptions'>(
     mode === 'sales' ? 'clients' : 'stages'
   );
+  const [stageDomainFilter, setStageDomainFilter] = useState<ArmDomain>('BD');
+  const [actTypeDomainFilter, setActTypeDomainFilter] = useState<ArmDomain>('BD');
+  const [travelOptionGroup, setTravelOptionGroup] = useState<TravelOptionGroup>('tripCategory');
 
   // DB States
   const [stages, setStages] = useState<Stage[]>([]);
+  const [roleConfigs, setRoleConfigs] = useState<RoleConfig[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -43,22 +69,46 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
   const [productLines, setProductLines] = useState<ProductLine[]>([]);
   const [budgetItems, setBudgetItems] = useState<BudgetItemConfig[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
 
   // Drag states (undefined = not hovering any drop zone; null = hovering unassigned pool)
   const [draggedUserId, setDraggedUserId] = useState<string | null>(null);
   const [dragOverOrgId, setDragOverOrgId] = useState<string | null | undefined>(undefined);
 
+  // Activity Type drag & drop reorder states
+  const [draggedActTypeId, setDraggedActTypeId] = useState<string | null>(null);
+  const [dragOverActTypeId, setDragOverActTypeId] = useState<string | null>(null);
+  const [savingActTypeOrder, setSavingActTypeOrder] = useState(false);
+
   // Common Modals Toggle
-  const [modalType, setModalType] = useState<'stage' | 'org' | 'user' | 'company' | 'contact' | 'actType' | 'prodLine' | 'budgetItem' | null>(null);
+  const [modalType, setModalType] = useState<'stage' | 'org' | 'role' | 'user' | 'company' | 'contact' | 'actType' | 'prodLine' | 'budgetItem' | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Form states
-  const [stageForm, setStageForm] = useState({ name: '', displayOrder: '', isActive: true, defaultWinProbability: '50', outcome: 'OPEN' as StageOutcome });
+  const [stageForm, setStageForm] = useState({ name: '', domain: 'BD' as ArmDomain, displayOrder: '', isActive: true, defaultWinProbability: '50', outcome: 'OPEN' as StageOutcome });
   const [orgForm, setOrgForm] = useState({ name: '', parentId: '' });
-  const [userForm, setUserForm] = useState({ name: '', email: '', role: 'AM' as User['role'], orgId: '' });
+  const [roleForm, setRoleForm] = useState({
+    name: '',
+    code: '',
+    permissionLevel: 'AM' as User['role'],
+    allowedDomains: ['BD'] as ArmDomain[],
+    canApproveTravel: false,
+    color: 'sky' as RoleBadgeColor,
+    description: '',
+  });
+  const [userForm, setUserForm] = useState({
+    name: '',
+    email: '',
+    employeeId: '',
+    role: 'AM' as User['role'],
+    customRoleId: '',
+    orgId: '',
+    secondaryOrgIds: [] as string[],
+    defaultApproverIds: [] as string[],
+  });
   const [companyForm, setCompanyForm] = useState({ name: '', industry: '' });
   const [contactForm, setContactForm] = useState({ name: '', email: '', phone: '', companyId: '' });
-  const [actTypeForm, setActTypeForm] = useState({ name: '', icon: 'CheckSquare', color: 'blue', unitCost: '' });
+  const [actTypeForm, setActTypeForm] = useState({ name: '', domain: 'BD' as ArmDomain, icon: 'CheckSquare', color: 'blue', unitCost: '', supportsTravel: false });
   const [productLineForm, setProductLineForm] = useState({ name: '', description: '' });
   const [budgetItemForm, setBudgetItemForm] = useState({ name: '' });
 
@@ -66,17 +116,21 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
 
   const loadAllData = async () => {
     try {
-      setLoading(true);
-      const s = await db.getStages(false);
-      const u = await db.getUsers();
-      const o = await db.getOrganizations();
-      const comp = await db.getCompanies();
-      const cont = await db.getContacts();
-      const a = await db.getActivityTypes();
-      const p = await db.getProductLines();
-      const b = await db.getBudgetItems();
+      if (!hasLoadedOnce) setLoading(true);
+      const [s, rc, u, o, comp, cont, a, p, b] = await Promise.all([
+        db.getStages(false),
+        db.getRoleConfigs(),
+        db.getUsers(),
+        db.getOrganizations(),
+        db.getCompanies(),
+        db.getContacts(),
+        db.getActivityTypes(),
+        db.getProductLines(),
+        MODULES.budget ? db.getBudgetItems() : Promise.resolve([]),
+      ]);
 
       setStages(s);
+      setRoleConfigs(rc);
       setUsers(u);
       setOrganizations(o);
       setCompanies(comp);
@@ -84,6 +138,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
       setActivityTypes(a);
       setProductLines(p);
       setBudgetItems(b);
+      setHasLoadedOnce(true);
     } catch (err) {
       console.error('Settings failed to load data', err);
     } finally {
@@ -110,6 +165,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         if (item) {
           setStageForm({
             name: item.name,
+            domain: item.domain || 'BD',
             displayOrder: item.displayOrder.toString(),
             isActive: item.isActive,
             defaultWinProbability: item.defaultWinProbability.toString(),
@@ -117,9 +173,41 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
           });
         }
       } else {
-        const openStages = stages.filter(s => s.outcome === 'OPEN');
-        const nextOrder = openStages.length > 0 ? Math.max(...openStages.map(s => s.displayOrder)) + 1 : 1;
-        setStageForm({ name: '', displayOrder: nextOrder.toString(), isActive: true, defaultWinProbability: '50', outcome: 'OPEN' });
+        const scoped = stages.filter(s => (s.domain || 'BD') === stageDomainFilter && (stageDomainFilter !== 'BD' || s.outcome === 'OPEN'));
+        const nextOrder = scoped.length > 0 ? Math.max(...scoped.map(s => s.displayOrder)) + 1 : 1;
+        setStageForm({
+          name: '',
+          domain: stageDomainFilter,
+          displayOrder: nextOrder.toString(),
+          isActive: true,
+          defaultWinProbability: stageDomainFilter === 'BD' ? '50' : '0',
+          outcome: 'OPEN',
+        });
+      }
+    } else if (type === 'role') {
+      if (id) {
+        const item = roleConfigs.find(r => r.id === id);
+        if (item) {
+          setRoleForm({
+            name: item.name,
+            code: item.code,
+            permissionLevel: item.permissionLevel,
+            allowedDomains: [...item.allowedDomains],
+            canApproveTravel: item.canApproveTravel,
+            color: item.color,
+            description: item.description || '',
+          });
+        }
+      } else {
+        setRoleForm({
+          name: '',
+          code: '',
+          permissionLevel: 'AM',
+          allowedDomains: ['PRODUCT'],
+          canApproveTravel: false,
+          color: 'emerald',
+          description: '',
+        });
       }
     } else if (type === 'org') {
       if (id) {
@@ -131,9 +219,30 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
     } else if (type === 'user') {
       if (id) {
         const item = users.find(u => u.id === id);
-        if (item) setUserForm({ name: item.name, email: item.email, role: item.role, orgId: item.orgId || '' });
+        if (item) {
+          setUserForm({
+            name: item.name,
+            email: item.email,
+            employeeId: item.employeeId || '',
+            role: item.role,
+            customRoleId: item.customRoleId || roleConfigs.find(r => r.code === item.role)?.id || '',
+            orgId: item.orgId || '',
+            secondaryOrgIds: item.secondaryOrgIds || [],
+            defaultApproverIds: item.defaultApproverIds || [],
+          });
+        }
       } else {
-        setUserForm({ name: '', email: '', role: 'AM', orgId: '' });
+        const defaultRole = roleConfigs.find(r => r.code === 'AM') || roleConfigs[0];
+        setUserForm({
+          name: '',
+          email: '',
+          employeeId: '',
+          role: defaultRole?.permissionLevel || 'AM',
+          customRoleId: defaultRole?.id || '',
+          orgId: '',
+          secondaryOrgIds: [],
+          defaultApproverIds: [],
+        });
       }
     } else if (type === 'company') {
       if (id) {
@@ -152,9 +261,25 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
     } else if (type === 'actType') {
       if (id) {
         const item = activityTypes.find(a => a.id === id);
-        if (item) setActTypeForm({ name: item.name, icon: item.icon, color: item.color, unitCost: item.unitCost ? String(item.unitCost) : '' });
+        if (item) {
+          setActTypeForm({
+            name: item.name,
+            domain: item.domain || 'BD',
+            icon: item.icon,
+            color: item.color,
+            unitCost: item.unitCost ? String(item.unitCost) : '',
+            supportsTravel: Boolean(item.supportsTravel),
+          });
+        }
       } else {
-        setActTypeForm({ name: '', icon: 'CheckSquare', color: 'blue', unitCost: '' });
+        setActTypeForm({
+          name: '',
+          domain: actTypeDomainFilter,
+          icon: 'CheckSquare',
+          color: 'blue',
+          unitCost: '',
+          supportsTravel: false,
+        });
       }
     } else if (type === 'prodLine') {
       if (id) {
@@ -176,20 +301,39 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
   // --- CRUD 提交事件 ---
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const systemTypes = ['stage', 'org', 'user', 'actType', 'budgetItem'];
+    const systemTypes = ['stage', 'org', 'role', 'user', 'actType', 'budgetItem'];
     if (systemTypes.includes(modalType || '') && !isAdmin) return;
 
     try {
       if (modalType === 'stage') {
         const item: Stage = {
           id: editingId || generateId('stage'),
+          domain: stageForm.domain,
           name: stageForm.name,
           displayOrder: parseInt(stageForm.displayOrder) || 1,
           isActive: stageForm.isActive,
-          defaultWinProbability: parseInt(stageForm.defaultWinProbability) || 0,
-          outcome: stageForm.outcome || 'OPEN',
+          defaultWinProbability: stageForm.domain === 'BD' ? parseInt(stageForm.defaultWinProbability) || 0 : 0,
+          outcome: stageForm.domain === 'BD' ? stageForm.outcome || 'OPEN' : 'OPEN',
         };
         await db.saveStage(item);
+      } else if (modalType === 'role') {
+        if (roleForm.allowedDomains.length === 0) {
+          notify('請至少勾選一個可進入的領域', 'warning');
+          return;
+        }
+        const existingRole = editingId ? roleConfigs.find(r => r.id === editingId) : undefined;
+        const item: RoleConfig = {
+          id: editingId || generateId('role'),
+          name: roleForm.name.trim(),
+          code: roleForm.code.trim().toUpperCase(),
+          permissionLevel: existingRole?.isSystem ? existingRole.permissionLevel : roleForm.permissionLevel,
+          allowedDomains: roleForm.allowedDomains,
+          canApproveTravel: roleForm.canApproveTravel,
+          color: roleForm.color,
+          description: roleForm.description.trim() || undefined,
+          isSystem: existingRole?.isSystem,
+        };
+        await db.saveRoleConfig(item);
       } else if (modalType === 'org') {
         const item: Organization = {
           id: editingId || generateId('org'),
@@ -198,12 +342,36 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         };
         await db.saveOrganization(item);
       } else if (modalType === 'user') {
+        const normalizedEmpId = normalizeEmployeeId(userForm.employeeId);
+        if (normalizedEmpId) {
+          const dupEmp = users.find(
+            u => u.id !== editingId && normalizeEmployeeId(u.employeeId) === normalizedEmpId
+          );
+          if (dupEmp) {
+            notify(`員工編號「${normalizedEmpId}」已指派給其他人員（${dupEmp.name}），不可重複`, 'error');
+            return;
+          }
+        }
+        const existingUser = editingId ? users.find(u => u.id === editingId) : undefined;
+        const pickedRole = roleConfigs.find(r => r.id === userForm.customRoleId);
+        const primaryOrgId = userForm.orgId || null;
+        const cleanedSecondary = Array.from(
+          new Set((userForm.secondaryOrgIds || []).filter(oid => oid && oid !== primaryOrgId))
+        );
+        const cleanedApprovers = Array.from(
+          new Set((userForm.defaultApproverIds || []).filter(uid => uid && uid !== editingId))
+        );
         const item: User = {
+          ...(existingUser || {}),
           id: editingId || generateId('user'),
           name: userForm.name,
           email: userForm.email,
-          role: userForm.role,
-          orgId: userForm.orgId || null
+          employeeId: normalizedEmpId || undefined,
+          role: pickedRole ? pickedRole.permissionLevel : userForm.role,
+          customRoleId: userForm.customRoleId || undefined,
+          orgId: primaryOrgId,
+          secondaryOrgIds: cleanedSecondary.length > 0 ? cleanedSecondary : undefined,
+          defaultApproverIds: cleanedApprovers.length > 0 ? cleanedApprovers : undefined,
         };
         await db.saveUser(item);
       } else if (modalType === 'company') {
@@ -225,12 +393,25 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         await db.saveContact(item);
       } else if (modalType === 'actType') {
         const parsedCost = parseFloat(actTypeForm.unitCost);
+        const existingActType = editingId ? activityTypes.find(t => t.id === editingId) : undefined;
+        const domainActTypes = activityTypes.filter(t => (t.domain || 'BD') === actTypeForm.domain);
+        const maxSort = domainActTypes.reduce(
+          (m, t) => Math.max(m, typeof t.sortOrder === 'number' ? t.sortOrder : 0),
+          0
+        );
+        const nextSortOrder =
+          existingActType && typeof existingActType.sortOrder === 'number'
+            ? existingActType.sortOrder
+            : Math.max(maxSort, domainActTypes.length) + 1;
         const item: ActivityTypeConfig = {
           id: editingId || generateId('acttype'),
+          domain: actTypeForm.domain,
           name: actTypeForm.name,
           icon: actTypeForm.icon,
           color: actTypeForm.color,
           unitCost: !Number.isNaN(parsedCost) && parsedCost > 0 ? parsedCost : undefined,
+          supportsTravel: actTypeForm.supportsTravel,
+          sortOrder: nextSortOrder,
         };
         await db.saveActivityType(item);
       } else if (modalType === 'prodLine') {
@@ -260,7 +441,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
 
   // --- 刪除事件 ---
   const handleDelete = async (type: typeof modalType, id: string) => {
-    const systemTypes = ['stage', 'org', 'user', 'actType', 'budgetItem'];
+    const systemTypes = ['stage', 'org', 'role', 'user', 'actType', 'budgetItem'];
     if (systemTypes.includes(type || '') && !isAdmin) return;
     const accepted = await confirm({
       title: '確認刪除此項目？',
@@ -273,6 +454,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
     try {
       if (type === 'stage') await db.deleteStage(id);
       else if (type === 'org') await db.deleteOrganization(id);
+      else if (type === 'role') await db.deleteRoleConfig(id);
       else if (type === 'user') await db.deleteUser(id);
       else if (type === 'company') await db.deleteCompany(id);
       else if (type === 'contact') await db.deleteContact(id);
@@ -437,13 +619,15 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
   }
 
   const allTabs = [
-    { id: 'stages', name: '銷售階段設定', icon: Settings2, show: mode === 'system' },
+    { id: 'stages', name: '領域階段設定', icon: Settings2, show: mode === 'system' },
+    { id: 'roles', name: '角色權限設定', icon: ShieldAlert, show: mode === 'system' },
     { id: 'org', name: '組織與人員分配', icon: FolderTree, show: mode === 'system' },
     { id: 'users', name: '人員帳號管理', icon: Users, show: mode === 'system' },
     { id: 'clients', name: '客戶與聯絡人', icon: Building2, show: mode === 'sales' },
     { id: 'prodLines', name: 'Product Line 設定', icon: Tag, show: mode === 'sales' },
     { id: 'actTypes', name: '活動任務類型', icon: ListTodo, show: mode === 'system' },
-    { id: 'budgetItems', name: '預算項目設定', icon: Coins, show: mode === 'system' },
+    { id: 'budgetItems', name: '預算項目設定', icon: Coins, show: mode === 'system' && MODULES.budget },
+    { id: 'travelOptions', name: '出差選單設定', icon: Plane, show: mode === 'system' && MODULES.travel },
   ];
   const visibleTabs = allTabs.filter(t => t.show);
 
@@ -457,7 +641,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         </h2>
         <p className="text-xs text-slate-400 mt-1">
           {mode === 'system' 
-            ? '管理銷售管線階段、多層級組織樹與人員、人員帳號角色、預算項目及任務活動類型。' 
+            ? '管理三大領域（商機開發／產品專案／營運支援）階段、角色權限、多層組織、人員帳號與活動類型。' 
             : '管理客戶公司、窗口聯絡人與產品線 (Product Line)。'}
         </p>
       </div>
@@ -486,72 +670,185 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         })}
       </div>
 
-      {/* --- Tab 1: 銷售階段設定 --- */}
-      {activeTab === 'stages' && (
+      {/* --- Tab 1: 領域階段設定 --- */}
+      {activeTab === 'stages' && (() => {
+        const isBdStages = stageDomainFilter === 'BD';
+        const filteredStages = stages
+          .filter(s => (s.domain || 'BD') === stageDomainFilter)
+          .toSorted((a, b) => a.displayOrder - b.displayOrder);
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap justify-between items-center gap-3">
+              <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                {DOMAIN_LIST.map(d => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setStageDomainFilter(d.id)}
+                    className={`px-4 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                      stageDomainFilter === d.id
+                        ? `bg-white dark:bg-slate-900 ${theme.accentText} shadow-xs`
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {d.name} ({stages.filter(s => (s.domain || 'BD') === d.id).length})
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => handleOpenModal('stage')}
+                className={`flex items-center gap-1.5 px-4 py-2 font-bold text-xs rounded-xl transition ${theme.primaryBtn}`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>新增「{DOMAIN_META[stageDomainFilter].name}」階段</span>
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isBdStages
+                ? '商機開發管線：Case Awarded (WON) 與 Case Lost (LOST) 為必要結案階段（可改名、權重鎖定 100%、不可刪除）。'
+                : `${DOMAIN_META[stageDomainFilter].name}階段：不計算贏率與商機金額，僅供專案／事件狀態追蹤與甘特／表格顯示。`}
+            </p>
+            
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+              <table className="w-full text-left border-collapse">
+                <caption className="visually-hidden">領域階段設定表</caption>
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    <th scope="col" className="px-6 py-3">順序</th>
+                    <th scope="col" className="px-6 py-3">階段名稱</th>
+                    {isBdStages && <th scope="col" className="px-6 py-3">階段類型 (Outcome)</th>}
+                    {isBdStages && <th scope="col" className="px-6 py-3">預設贏率</th>}
+                    <th scope="col" className="px-6 py-3">啟用狀態</th>
+                    <th scope="col" className="px-6 py-3 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold">
+                  {filteredStages.map((stage) => {
+                    const isTerminal = isBdStages && (stage.outcome === 'WON' || stage.outcome === 'LOST');
+                    return (
+                      <tr key={stage.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
+                        <td className="px-6 py-4 text-slate-500 font-bold">{stage.displayOrder}</td>
+                        <td className="px-6 py-4 text-slate-800 dark:text-slate-200 font-extrabold">{stage.name}</td>
+                        {isBdStages && (
+                          <td className="px-6 py-4">
+                            {stage.outcome === 'WON' ? (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                                WON · 成交鎖定
+                              </span>
+                            ) : stage.outcome === 'LOST' ? (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                                LOST · 流失鎖定
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                OPEN · 自訂進行中
+                              </span>
+                            )}
+                          </td>
+                        )}
+                        {isBdStages && <td className={`px-6 py-4 font-bold ${theme.accentText}`}>{stage.defaultWinProbability}%</td>}
+                        <td className="px-6 py-4">
+                          <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${stage.isActive ? 'bg-emerald-500/10 text-emerald-500' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'}`}>
+                            {stage.isActive ? '已啟用' : '已停用'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button type="button" onClick={() => handleOpenModal('stage', stage.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500" title="編輯階段" aria-label={`編輯階段 ${stage.name}`}><Edit3 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                            {isTerminal ? (
+                              <span className="p-1 text-slate-300 dark:text-slate-600 cursor-not-allowed" title="必要結案階段不可刪除">
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                              </span>
+                            ) : (
+                              <button type="button" onClick={() => handleDelete('stage', stage.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-rose-500" title="刪除階段" aria-label={`刪除階段 ${stage.name}`}><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* --- Tab 1.5: 角色權限設定 (Custom Job Roles CRUD) --- */}
+      {activeTab === 'roles' && (
         <div className="space-y-4">
           <div className="flex flex-wrap justify-between items-center gap-2">
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              設置商機進度看板的展示階段與權重。<strong>BD Won (100%)</strong> 與 <strong>BD Lost (100%)</strong> 為必要結案階段（可改名、權重鎖定 100%、不可刪除；業績與 BD Progress % 僅採計 OPEN + WON，LOST 獨立呈現於銷售漏斗與流失金額），至少保留 3 個啟用階段。
+            <p className="text-xs text-slate-400">
+              採「底層權限層級 (ADMIN/BU_HEAD/AM) ＋ 自訂職能角色」分離架構：可自由新增如 PM、RD/PE、OPS、法務等角色並配置可進入領域與出差簽核權。
             </p>
             <button
-              onClick={() => handleOpenModal('stage')}
+              onClick={() => handleOpenModal('role')}
               className={`flex items-center gap-1.5 px-4 py-2 font-bold text-xs rounded-xl transition ${theme.primaryBtn}`}
             >
               <Plus className="w-4 h-4" />
-              <span>新增進行中階段</span>
+              <span>新增職能角色</span>
             </button>
           </div>
-          
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
             <table className="w-full text-left border-collapse">
-              <caption className="visually-hidden">銷售階段設定表</caption>
+              <caption className="visually-hidden">角色權限設定表</caption>
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  <th scope="col" className="px-6 py-3">順序</th>
-                  <th scope="col" className="px-6 py-3">階段名稱</th>
-                  <th scope="col" className="px-6 py-3">階段類型 (Outcome)</th>
-                  <th scope="col" className="px-6 py-3">預設贏率</th>
-                  <th scope="col" className="px-6 py-3">啟用狀態</th>
+                  <th scope="col" className="px-6 py-3">角色名稱 / 代碼</th>
+                  <th scope="col" className="px-6 py-3">底層權限層級</th>
+                  <th scope="col" className="px-6 py-3">可進入領域</th>
+                  <th scope="col" className="px-6 py-3">出差簽核權</th>
+                  <th scope="col" className="px-6 py-3">說明</th>
                   <th scope="col" className="px-6 py-3 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold">
-                {stages.toSorted((a, b) => a.displayOrder - b.displayOrder).map((stage) => {
-                  const isTerminal = stage.outcome === 'WON' || stage.outcome === 'LOST';
+                {roleConfigs.map(rc => {
+                  const colorCls: Record<RoleBadgeColor, string> = {
+                    rose: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20',
+                    amber: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
+                    sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20',
+                    emerald: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+                    purple: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20',
+                    slate: 'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20',
+                  };
                   return (
-                    <tr key={stage.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
-                      <td className="px-6 py-4 text-slate-500 font-bold">{stage.displayOrder}</td>
-                      <td className="px-6 py-4 text-slate-800 dark:text-slate-200 font-extrabold">{stage.name}</td>
+                    <tr key={rc.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
                       <td className="px-6 py-4">
-                        {stage.outcome === 'WON' ? (
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                            WON · 成交鎖定
+                        <div className="flex items-center gap-2">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${colorCls[rc.color]}`}>
+                            {rc.code}
                           </span>
-                        ) : stage.outcome === 'LOST' ? (
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
-                            LOST · 流失鎖定
+                          <span className="font-extrabold text-slate-800 dark:text-slate-100">{rc.name}</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 font-mono text-slate-500">{rc.permissionLevel}</td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-wrap gap-1">
+                          {rc.allowedDomains.map(d => (
+                            <span key={d} className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${DOMAIN_META[d].badgeClass}`}>
+                              {DOMAIN_META[d].name}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        {rc.canApproveTravel ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/10 text-violet-600 dark:text-violet-400 border border-violet-500/20">
+                            可簽核
                           </span>
                         ) : (
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                            OPEN · 自訂進行中
-                          </span>
+                          <span className="text-slate-400">—</span>
                         )}
                       </td>
-                      <td className={`px-6 py-4 font-bold ${theme.accentText}`}>{stage.defaultWinProbability}%</td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${stage.isActive ? 'bg-emerald-500/10 text-emerald-500' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'}`}>
-                          {stage.isActive ? '已啟用' : '已停用'}
-                        </span>
-                      </td>
+                      <td className="px-6 py-4 text-slate-500 text-[11px] max-w-[220px] truncate">{rc.description || '—'}</td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button type="button" onClick={() => handleOpenModal('stage', stage.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500" title="編輯階段" aria-label={`編輯階段 ${stage.name}`}><Edit3 className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                          {isTerminal ? (
-                            <span className="p-1 text-slate-300 dark:text-slate-600 cursor-not-allowed" title="必要結案階段不可刪除">
-                              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                            </span>
+                          <button type="button" onClick={() => handleOpenModal('role', rc.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500" title="編輯角色"><Edit3 className="w-3.5 h-3.5" /></button>
+                          {rc.isSystem ? (
+                            <span className="p-1 text-slate-300 dark:text-slate-600" title="系統內建核心角色不可刪除"><Lock className="w-3.5 h-3.5" /></span>
                           ) : (
-                            <button type="button" onClick={() => handleDelete('stage', stage.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-rose-500" title="刪除階段" aria-label={`刪除階段 ${stage.name}`}><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                            <button type="button" onClick={() => handleDelete('role', rc.id)} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-rose-500" title="刪除角色"><Trash2 className="w-3.5 h-3.5" /></button>
                           )}
                         </div>
                       </td>
@@ -702,7 +999,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
               <p className="text-xs text-slate-400">建立與管理系統使用者的帳號權限。</p>
               {authMode === 'firebase' && (
                 <p className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
-                  雲端白名單模式：在此新增人員的 Google Email 後，該成員即可直接使用 Google 帳號登入並依角色與組織自動套用權限。
+                  雲端白名單模式：在此新增人員的 Google 或公司 Email 後，即可登入系統。若公司郵件閘道攔截驗證信，請管理員透過 Firebase Console → Authentication 或 Admin SDK 完成帳號建立與驗證。
                 </p>
               )}
             </div>
@@ -721,6 +1018,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                   <th scope="col" className="px-6 py-3">姓名</th>
+                  <th scope="col" className="px-6 py-3">員工編號 ID</th>
                   <th scope="col" className="px-6 py-3">電子郵件</th>
                   <th scope="col" className="px-6 py-3">系統角色 (RBAC)</th>
                   <th scope="col" className="px-6 py-3">所屬組織</th>
@@ -733,17 +1031,57 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                   return (
                     <tr key={u.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-850/20">
                       <td className="px-6 py-4 text-slate-850 dark:text-slate-100 font-extrabold">{u.name}</td>
+                      <td className="px-6 py-4 font-mono text-slate-600 dark:text-slate-300">{u.employeeId || '未設定'}</td>
                       <td className="px-6 py-4 text-slate-500">{u.email}</td>
                       <td className="px-6 py-4">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                          u.role === 'ADMIN' ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' :
-                          u.role === 'BU_HEAD' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' :
-                          'bg-sky-500/10 text-sky-500 border border-sky-500/20'
-                        }`}>
-                          {u.role}
-                        </span>
+                        {(() => {
+                          const rc = roleConfigs.find(r => r.id === u.customRoleId);
+                          return (
+                            <div className="flex items-center gap-1.5">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                                u.role === 'ADMIN' ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20' :
+                                u.role === 'BU_HEAD' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' :
+                                'bg-sky-500/10 text-sky-500 border border-sky-500/20'
+                              }`}>
+                                {rc ? rc.code : u.role}
+                              </span>
+                              {rc && rc.code !== u.role && (
+                                <span className="text-[10px] text-slate-400">({u.role})</span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
-                      <td className="px-6 py-4 text-slate-600 dark:text-slate-350">{userOrg?.name || '無'}</td>
+                      <td className="px-6 py-4 text-slate-600 dark:text-slate-350">
+                        <div className="space-y-1">
+                          <div>{userOrg?.name || '無'}</div>
+                          {(u.secondaryOrgIds || []).length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {(u.secondaryOrgIds || []).map(sid => {
+                                const sOrg = organizations.find(o => o.id === sid);
+                                if (!sOrg) return null;
+                                return (
+                                  <span
+                                    key={sid}
+                                    className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[9px] font-bold"
+                                  >
+                                    兼管：{sOrg.name}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {(u.defaultApproverIds || []).length > 0 && (
+                            <div className="text-[10px] text-violet-600 dark:text-violet-400 font-medium">
+                              預設簽核：
+                              {(u.defaultApproverIds || [])
+                                .map(aid => users.find(x => x.id === aid)?.name)
+                                .filter(Boolean)
+                                .join('、')}
+                            </div>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button type="button" onClick={() => handleOpenModal('user', u.id)} aria-label={`編輯人員 ${u.name}`} title="編輯人員" className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500"><Edit3 className="w-3.5 h-3.5" aria-hidden="true" /></button>
@@ -866,62 +1204,239 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         </div>
       )}
 
-      {/* --- Tab 5: 活動類型設定 (ActivityType CRUD) --- */}
-      {activeTab === 'actTypes' && (
-        <div className="space-y-4">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-slate-400">定義任務與聯繫歷程的動態互動類型（如會議、郵件等）。</p>
-            <button
-              onClick={() => handleOpenModal('actType')}
-              className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white font-bold text-xs rounded-xl shadow hover:bg-indigo-700 transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>新增活動類型</span>
-            </button>
-          </div>
+      {/* --- Tab 5: 活動類型設定 (ActivityType CRUD per Domain) --- */}
+      {activeTab === 'actTypes' && (() => {
+        const filteredActTypes = sortActivityTypes(
+          activityTypes.filter(t => (t.domain || 'BD') === actTypeDomainFilter)
+        );
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-            <table className="w-full text-left border-collapse">
-              <caption className="visually-hidden">活動任務類型設定表</caption>
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  <th scope="col" className="px-6 py-3">類型名稱</th>
-                  <th scope="col" className="px-6 py-3">代表圖示</th>
-                  <th scope="col" className="px-6 py-3">配色樣式</th>
-                  <th scope="col" className="px-6 py-3">量化單價 (選填)</th>
-                  <th scope="col" className="px-6 py-3 text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold">
-                {activityTypes.map((type) => (
-                  <tr key={type.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
-                    <td className="px-6 py-4 text-slate-800 dark:text-slate-100 font-extrabold">{type.name}</td>
-                    <td className="px-6 py-4">
-                      <span className="bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-xl text-slate-600 dark:text-slate-300 text-[11px] font-mono">
-                        {type.icon}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                        {type.color}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 font-mono text-slate-600 dark:text-slate-300">
-                      {type.unitCost ? `NT$ ${type.unitCost.toLocaleString()}` : '未設定'}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button type="button" onClick={() => handleOpenModal('actType', type.id)} aria-label={`編輯活動類型 ${type.name}`} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500"><Edit3 className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                        <button type="button" onClick={() => handleDelete('actType', type.id)} aria-label={`刪除活動類型 ${type.name}`} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
-                      </div>
-                    </td>
-                  </tr>
+        const applyActTypeReorder = async (nextGroupOrder: ActivityTypeConfig[]) => {
+          const prevList = activityTypes;
+          const reindexed = nextGroupOrder.map((item, idx) => ({
+            ...item,
+            sortOrder: idx + 1,
+          }));
+          const reindexedById = new Map(reindexed.map(item => [item.id, item]));
+          const optimisticAll = sortActivityTypes(
+            activityTypes.map(t => reindexedById.get(t.id) || t)
+          );
+
+          setActivityTypes(optimisticAll);
+          setSavingActTypeOrder(true);
+          try {
+            await db.saveActivityTypesOrder(reindexed);
+            bumpDataVersion();
+            notify('已更新活動類型顯示順序', 'success');
+          } catch (err: unknown) {
+            setActivityTypes(prevList);
+            notify(err instanceof Error ? err.message : '更新活動類型順序失敗，已還原', 'error');
+          } finally {
+            setSavingActTypeOrder(false);
+          }
+        };
+
+        const handleActTypeMove = async (index: number, delta: -1 | 1) => {
+          if (savingActTypeOrder) return;
+          const targetIndex = index + delta;
+          if (targetIndex < 0 || targetIndex >= filteredActTypes.length) return;
+          const nextOrder = [...filteredActTypes];
+          const [moved] = nextOrder.splice(index, 1);
+          nextOrder.splice(targetIndex, 0, moved);
+          await applyActTypeReorder(nextOrder);
+        };
+
+        const handleActTypeDragStart = (e: React.DragEvent<HTMLTableRowElement>, id: string) => {
+          if (savingActTypeOrder) {
+            e.preventDefault();
+            return;
+          }
+          setDraggedActTypeId(id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', id);
+        };
+
+        const handleActTypeDragOver = (e: React.DragEvent<HTMLTableRowElement>, targetId: string) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          if (dragOverActTypeId !== targetId) {
+            setDragOverActTypeId(targetId);
+          }
+        };
+
+        const handleActTypeDrop = async (e: React.DragEvent<HTMLTableRowElement>, targetId: string) => {
+          e.preventDefault();
+          const sourceId = e.dataTransfer.getData('text/plain') || draggedActTypeId;
+          setDraggedActTypeId(null);
+          setDragOverActTypeId(null);
+          if (!sourceId || sourceId === targetId || savingActTypeOrder) return;
+
+          const fromIndex = filteredActTypes.findIndex(item => item.id === sourceId);
+          const toIndex = filteredActTypes.findIndex(item => item.id === targetId);
+          if (fromIndex < 0 || toIndex < 0) return;
+
+          const nextOrder = [...filteredActTypes];
+          const [moved] = nextOrder.splice(fromIndex, 1);
+          nextOrder.splice(toIndex, 0, moved);
+          await applyActTypeReorder(nextOrder);
+        };
+
+        const handleActTypeDragEnd = () => {
+          setDraggedActTypeId(null);
+          setDragOverActTypeId(null);
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap justify-between items-center gap-3">
+              <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                {DOMAIN_LIST.map(d => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      setActTypeDomainFilter(d.id);
+                      setDraggedActTypeId(null);
+                      setDragOverActTypeId(null);
+                    }}
+                    className={`px-4 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                      actTypeDomainFilter === d.id
+                        ? `bg-white dark:bg-slate-900 ${theme.accentText} shadow-xs`
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {d.name} ({activityTypes.filter(t => (t.domain || 'BD') === d.id).length})
+                  </button>
                 ))}
-              </tbody>
-            </table>
+              </div>
+              <button
+                onClick={() => handleOpenModal('actType')}
+                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white font-bold text-xs rounded-xl shadow hover:bg-indigo-700 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>新增「{DOMAIN_META[actTypeDomainFilter].name}」活動類型</span>
+              </button>
+            </div>
+            <p className="text-xs text-sky-600 dark:text-sky-400 font-semibold">
+              {savingActTypeOrder
+                ? '儲存活動類型順序中...'
+                : '可拖曳左側把手或點擊上下箭頭自訂各領域活動類型顯示順序'}
+            </p>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+              <table className="w-full text-left border-collapse">
+                <caption className="visually-hidden">活動任務類型設定表</caption>
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    <th scope="col" className="px-4 py-3 w-28">順序</th>
+                    <th scope="col" className="px-6 py-3">類型名稱</th>
+                    <th scope="col" className="px-6 py-3">代表圖示</th>
+                    <th scope="col" className="px-6 py-3">配色樣式</th>
+                    <th scope="col" className="px-6 py-3">量化單價 (USD，選填)</th>
+                    <th scope="col" className="px-6 py-3">出差申請</th>
+                    <th scope="col" className="px-6 py-3 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold">
+                  {filteredActTypes.map((type, idx) => {
+                    const isDragged = draggedActTypeId === type.id;
+                    const isDragOver = dragOverActTypeId === type.id && draggedActTypeId !== type.id;
+                    const canReorder = !savingActTypeOrder;
+                    return (
+                    <tr
+                      key={type.id}
+                      draggable={canReorder}
+                      onDragStart={e => handleActTypeDragStart(e, type.id)}
+                      onDragOver={e => handleActTypeDragOver(e, type.id)}
+                      onDragLeave={() => {
+                        if (dragOverActTypeId === type.id) setDragOverActTypeId(null);
+                      }}
+                      onDrop={e => handleActTypeDrop(e, type.id)}
+                      onDragEnd={handleActTypeDragEnd}
+                      className={`transition-colors ${
+                        isDragOver
+                          ? 'bg-sky-50/70 dark:bg-sky-950/30 ring-1 ring-inset ring-sky-400'
+                          : isDragged
+                          ? 'opacity-50 bg-slate-100 dark:bg-slate-800/60'
+                          : 'hover:bg-slate-50/40 dark:hover:bg-slate-800/20'
+                      }`}
+                    >
+                      <td className="px-4 py-4 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center text-slate-400 ${
+                              canReorder
+                                ? 'cursor-grab active:cursor-grabbing hover:text-slate-600 dark:hover:text-slate-200'
+                                : 'opacity-40 cursor-not-allowed'
+                            }`}
+                            title={canReorder ? '拖曳調整順序' : undefined}
+                          >
+                            <GripVertical className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                          <span className="font-mono text-[11px] font-bold text-slate-500 w-5 text-center">
+                            {idx + 1}
+                          </span>
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={!canReorder || idx === 0}
+                              onClick={() => handleActTypeMove(idx, -1)}
+                              aria-label={`上移 ${type.name}`}
+                              title="上移"
+                              className="p-0.5 rounded text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none"
+                            >
+                              <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canReorder || idx === filteredActTypes.length - 1}
+                              onClick={() => handleActTypeMove(idx, 1)}
+                              aria-label={`下移 ${type.name}`}
+                              title="下移"
+                              className="p-0.5 rounded text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none"
+                            >
+                              <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 text-slate-800 dark:text-slate-100 font-extrabold">{type.name}</td>
+                      <td className="px-6 py-4">
+                        <span className="bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-xl text-slate-600 dark:text-slate-300 text-[11px] font-mono">
+                          {type.icon}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          {type.color}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 font-mono text-slate-600 dark:text-slate-300">
+                        {type.unitCost ? `US$${type.unitCost.toLocaleString('en-US')}` : '未設定'}
+                      </td>
+                      <td className="px-6 py-4">
+                        {type.supportsTravel ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                            可申請出差
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button type="button" onClick={() => handleOpenModal('actType', type.id)} aria-label={`編輯活動類型 ${type.name}`} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-sky-500"><Edit3 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                          <button type="button" onClick={() => handleDelete('actType', type.id)} aria-label={`刪除活動類型 ${type.name}`} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                        </div>
+                      </td>
+                    </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* --- Tab 6: Product Line 設定 --- */}
       {activeTab === 'prodLines' && (
@@ -966,8 +1481,8 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         </div>
       )}
 
-      {/* --- Tab 7: 預算項目設定 --- */}
-      {activeTab === 'budgetItems' && (
+      {/* --- Tab 7: 預算項目設定 (Feature-flagged by MODULES.budget) --- */}
+      {activeTab === 'budgetItems' && MODULES.budget && (
         <div className="space-y-4">
           <div className="flex justify-between items-center">
             <p className="text-xs text-slate-400">定義可供商機配置的費用預算類別（限 Admin）。</p>
@@ -1011,6 +1526,14 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
         </div>
       )}
 
+      {/* --- Tab 8: 出差選單設定 (M1 Travel Options) --- */}
+      {activeTab === 'travelOptions' && MODULES.travel && (
+        <TravelOptionsSettingsPanel
+          activeGroup={travelOptionGroup}
+          onActiveGroupChange={setTravelOptionGroup}
+        />
+      )}
+
       {/* --- 全局 CRUD Modal (原生 <dialog>) --- */}
       <ModalDialog
         open={Boolean(modalType)}
@@ -1032,7 +1555,8 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
 
             <h1 id={modalTitleId} className="text-md font-extrabold text-slate-800 dark:text-white mb-6">
               {editingId ? '修改' : '新增'} {
-                modalType === 'stage' ? '銷售階段' :
+                modalType === 'stage' ? '領域階段' :
+                modalType === 'role' ? '職能角色' :
                 modalType === 'org' ? '組織部門' :
                 modalType === 'user' ? '人員帳號' :
                 modalType === 'company' ? '客戶公司' :
@@ -1047,9 +1571,16 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
               
               {/* Form 1: Stage */}
               {modalType === 'stage' && (() => {
-                const isTerminal = stageForm.outcome === 'WON' || stageForm.outcome === 'LOST';
+                const isBdStage = stageForm.domain === 'BD';
+                const isTerminal = isBdStage && (stageForm.outcome === 'WON' || stageForm.outcome === 'LOST');
                 return (
                   <>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">所屬領域</label>
+                      <div className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-extrabold">
+                        {DOMAIN_META[stageForm.domain].name} ({stageForm.domain})
+                      </div>
+                    </div>
                     <div>
                       <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">階段名稱 *</label>
                       <input
@@ -1058,7 +1589,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                         className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm focus:ring-2"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className={`grid ${isBdStage ? 'grid-cols-2' : 'grid-cols-1'} gap-4`}>
                       <div>
                         <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">顯示順序 *</label>
                         <input
@@ -1067,18 +1598,20 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                           className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm focus:ring-2"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">
-                          預設贏率 {isTerminal ? '(系統鎖定)' : '(1-99%) *'}
-                        </label>
-                        <input
-                          type="number" required min={isTerminal ? 100 : 1} max={isTerminal ? 100 : 99}
-                          disabled={isTerminal}
-                          value={stageForm.defaultWinProbability}
-                          onChange={(e) => setStageForm({ ...stageForm, defaultWinProbability: e.target.value })}
-                          className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm disabled:opacity-60"
-                        />
-                      </div>
+                      {isBdStage && (
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">
+                            預設贏率 {isTerminal ? '(系統鎖定)' : '(1-99%) *'}
+                          </label>
+                          <input
+                            type="number" required min={isTerminal ? 100 : 1} max={isTerminal ? 100 : 99}
+                            disabled={isTerminal}
+                            value={stageForm.defaultWinProbability}
+                            onChange={(e) => setStageForm({ ...stageForm, defaultWinProbability: e.target.value })}
+                            className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm disabled:opacity-60"
+                          />
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 pt-2">
                       <input
@@ -1092,6 +1625,108 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                       </label>
                     </div>
                   </>
+                );
+              })()}
+
+              {/* Form 1.5: Custom Role Config */}
+              {modalType === 'role' && (() => {
+                const existingRole = editingId ? roleConfigs.find(r => r.id === editingId) : undefined;
+                return (
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">角色名稱 *</label>
+                        <input
+                          type="text" required placeholder="例如: 產品專案經理"
+                          value={roleForm.name}
+                          onChange={e => setRoleForm({ ...roleForm, name: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">角色代碼 *</label>
+                        <input
+                          type="text" required placeholder="如: PM"
+                          value={roleForm.code}
+                          onChange={e => setRoleForm({ ...roleForm, code: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 font-mono uppercase"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">底層權限層級</label>
+                        <select
+                          disabled={Boolean(existingRole?.isSystem)}
+                          value={roleForm.permissionLevel}
+                          onChange={e => setRoleForm({ ...roleForm, permissionLevel: e.target.value as User['role'] })}
+                          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
+                        >
+                          <option value="AM">AM (個人範圍)</option>
+                          <option value="BU_HEAD">BU_HEAD (部門範圍)</option>
+                          <option value="ADMIN">ADMIN (全公司/管理)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">徽章配色</label>
+                        <select
+                          value={roleForm.color}
+                          onChange={e => setRoleForm({ ...roleForm, color: e.target.value as RoleBadgeColor })}
+                          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950"
+                        >
+                          <option value="sky">Sky</option>
+                          <option value="emerald">Emerald</option>
+                          <option value="purple">Purple</option>
+                          <option value="amber">Amber</option>
+                          <option value="rose">Rose</option>
+                          <option value="slate">Slate</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">允許進入領域 *</label>
+                      <div className="flex flex-wrap gap-2">
+                        {DOMAIN_LIST.map(d => {
+                          const checked = roleForm.allowedDomains.includes(d.id);
+                          return (
+                            <label key={d.id} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const next = checked
+                                    ? roleForm.allowedDomains.filter(x => x !== d.id)
+                                    : [...roleForm.allowedDomains, d.id];
+                                  setRoleForm({ ...roleForm, allowedDomains: next });
+                                }}
+                                className="rounded text-blue-600"
+                              />
+                              <span className="font-bold">{d.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-2 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={roleForm.canApproveTravel}
+                        onChange={e => setRoleForm({ ...roleForm, canApproveTravel: e.target.checked })}
+                        className="rounded text-violet-600"
+                      />
+                      <span className="font-bold text-slate-700 dark:text-slate-200">具備「出差簽核」主管權限</span>
+                    </label>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">說明 (選填)</label>
+                      <input
+                        type="text"
+                        placeholder="職能說明..."
+                        value={roleForm.description}
+                        onChange={e => setRoleForm({ ...roleForm, description: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
                 );
               })()}
 
@@ -1137,6 +1772,16 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                     />
                   </div>
                   <div>
+                    <label htmlFor="settings-user-empid" className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">員工編號 ID（對接出差/報銷）</label>
+                    <input
+                      id="settings-user-empid"
+                      type="text" placeholder="例如: E00103" value={userForm.employeeId}
+                      onChange={(e) => setUserForm({ ...userForm, employeeId: normalizeEmployeeId(e.target.value) })}
+                      className="w-full px-4 py-2 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm font-mono uppercase focus:ring-2"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">自動去空白並轉大寫，系統將檢查不可重複</p>
+                  </div>
+                  <div>
                     <label htmlFor="settings-user-email" className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Email *</label>
                     <input
                       id="settings-user-email"
@@ -1147,22 +1792,38 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">系統角色 *</label>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">職能角色 *</label>
                       <select
-                        value={userForm.role}
-                        onChange={(e) => setUserForm({ ...userForm, role: e.target.value as any })}
+                        value={userForm.customRoleId}
+                        onChange={(e) => {
+                          const rc = roleConfigs.find(r => r.id === e.target.value);
+                          setUserForm({
+                            ...userForm,
+                            customRoleId: e.target.value,
+                            role: rc ? rc.permissionLevel : userForm.role,
+                          });
+                        }}
                         className="w-full px-4 py-2 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2"
                       >
-                        <option value="AM">AM (業務代表)</option>
-                        <option value="BU_HEAD">BU head (部門主管)</option>
-                        <option value="ADMIN">ADMIN (管理員)</option>
+                        {roleConfigs.map(rc => (
+                          <option key={rc.id} value={rc.id}>
+                            {rc.name} ({rc.code} · {rc.permissionLevel})
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">所屬部門</label>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">主要歸屬部門</label>
                       <select
                         value={userForm.orgId}
-                        onChange={(e) => setUserForm({ ...userForm, orgId: e.target.value })}
+                        onChange={(e) => {
+                          const nextPrimary = e.target.value;
+                          setUserForm({
+                            ...userForm,
+                            orgId: nextPrimary,
+                            secondaryOrgIds: userForm.secondaryOrgIds.filter(id => id !== nextPrimary),
+                          });
+                        }}
                         className="w-full px-4 py-2 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2"
                       >
                         <option value="">未分配組織</option>
@@ -1171,6 +1832,77 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                         ))}
                       </select>
                     </div>
+                  </div>
+
+                  {/* 兼管／跨部可見部門 */}
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                      兼管／跨部可見部門（選填，主管跨管多部門用）
+                    </label>
+                    <p className="text-[10px] text-slate-400 mb-2">
+                      僅供 <code className="font-mono">BU_HEAD</code> 擴大檢視與簽核範圍，不會影響人員主要歸屬與業績重複計算。
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {organizations
+                        .filter(o => o.id !== userForm.orgId)
+                        .map(o => {
+                          const active = userForm.secondaryOrgIds.includes(o.id);
+                          return (
+                            <button
+                              key={o.id}
+                              type="button"
+                              onClick={() =>
+                                setUserForm(prev => ({
+                                  ...prev,
+                                  secondaryOrgIds: active
+                                    ? prev.secondaryOrgIds.filter(id => id !== o.id)
+                                    : [...prev.secondaryOrgIds, o.id],
+                                }))
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                active
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                              }`}
+                            >
+                              {active ? '✓ ' : ''}{o.name}
+                            </button>
+                          );
+                        })}
+                      {organizations.filter(o => o.id !== userForm.orgId).length === 0 && (
+                        <span className="text-[11px] text-slate-400 italic">尚無其他組織可勾選</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 預設出差簽核主管（多人平行確認） */}
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <label className="block text-[10px] font-bold text-violet-600 dark:text-violet-400 uppercase tracking-wider">
+                        預設出差簽核主管（選填，可多選平行確認）
+                      </label>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-700 dark:text-violet-300">
+                        已選 {userForm.defaultApproverIds.length} 位
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 mb-2">
+                      未指定時自動依主要歸屬部門往上尋找主管；指定多位時，出差送審會同時通知並需全體確認完成。
+                    </p>
+                    <ApproverPicker
+                      eligibleApprovers={users.filter(
+                        u => u.id !== editingId && canUserApproveTravel(u, roleConfigs)
+                      )}
+                      selectedIds={userForm.defaultApproverIds}
+                      onChange={nextIds =>
+                        setUserForm(prev => ({
+                          ...prev,
+                          defaultApproverIds: nextIds,
+                        }))
+                      }
+                      orgs={organizations}
+                      placeholder="輸入主管姓名或工號搜尋加入..."
+                      emptyPoolText="未指定預設簽核主管（送審時自動依部門向上尋找）"
+                    />
                   </div>
                 </>
               )}
@@ -1231,15 +1963,14 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">所屬公司 *</label>
-                    <select
+                    <CompanyCombobox
+                      companies={companies}
                       value={contactForm.companyId}
-                      onChange={(e) => setContactForm({ ...contactForm, companyId: e.target.value })}
-                      className="w-full px-4 py-2 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-950 text-sm focus:ring-2"
-                    >
-                      {companies.map(c => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
+                      onChange={(nextId) => setContactForm({ ...contactForm, companyId: nextId })}
+                      allowEmpty={false}
+                      ariaLabel="所屬公司"
+                      size="md"
+                    />
                   </div>
                 </>
               )}
@@ -1289,7 +2020,7 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">單次量化單價 / 成本 (NTD，選填)</label>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">單次量化單價 / 成本 (USD，選填)</label>
                     <input
                       type="number" min="0" placeholder="如: 1500（供管理指標頁乘上活動次數）"
                       value={actTypeForm.unitCost}
@@ -1297,6 +2028,19 @@ export const Settings: React.FC<{ mode?: 'system' | 'sales' }> = ({ mode = 'syst
                       className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm focus:ring-2"
                     />
                   </div>
+                  {MODULES.travel && (
+                    <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={actTypeForm.supportsTravel}
+                        onChange={(e) => setActTypeForm({ ...actTypeForm, supportsTravel: e.target.checked })}
+                        className="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        允許從此類型活動直接發起 / 掛載「出差申請」
+                      </span>
+                    </label>
+                  )}
                 </>
               )}
 
